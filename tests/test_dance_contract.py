@@ -186,6 +186,11 @@ class LibraryTests(TestCase):
             self.assertEqual(catalog[0]['descriptionsEn'],{'v1':'Step left and return.'})
             self.assertEqual(catalog[0]['descriptions']['v1'],text)
             prompt=ConfigLoader().get_agent('dance').prompt_config
+            prompt['catalog']['description_language']='zh'
+            shared,_=prompt_blocks(catalog,'v1',full_seconds=169.35,prompt=prompt)
+            self.assertIn('002,1/10,2.0s\n侧移收腕回位｜向左侧移。',shared)
+            self.assertNotIn('Step left and return.',shared)
+            prompt['catalog']['description_language']='en'
             shared,_=prompt_blocks(catalog,'v1',full_seconds=169.35,prompt=prompt)
             self.assertIn('编号,速度,时长\n【类别：流行基础】\n002,1/10,2.0s\nStep left and return.',shared)
             self.assertNotIn('中幅度',shared)

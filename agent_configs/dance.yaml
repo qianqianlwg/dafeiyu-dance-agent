@@ -27,6 +27,7 @@ prompt:
   catalog:
     group: '【类别：$group】'
     header: '编号,速度,时长'
+    description_language: zh  # zh：中文原卡；en：优先用匹配的英文详情
     card: '$move,$speed/10,${seconds}s$description'
 
   # 本曲说明：只使用对应模式的一条。
