@@ -877,6 +877,11 @@ async def websocket_endpoint(ws: WebSocket):
             session["stop_event"].set()
 
 
+# Dance pages share the host app, but their routes enforce loopback access.
+from src.dance.web import router as dance_router
+app.include_router(dance_router)
+
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=8502)

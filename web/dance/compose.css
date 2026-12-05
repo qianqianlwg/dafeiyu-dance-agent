@@ -1,0 +1,8 @@
+.composePage {max-width:760px;margin:2rem auto;padding:0 1rem}
+.composeBox {padding:1.4rem;line-height:1.55}
+.composeBox form {display:grid;gap:.7rem}
+.composeBox fieldset {display:grid;gap:.45rem;border:1px solid #656158;padding:.7rem .9rem}
+.composeBox #manual:not([hidden]) {display:flex;gap:1.2rem;flex-wrap:wrap}
+.composeBox input[type=number] {width:6rem;padding:.4rem}
+.composeBox .gold {justify-self:start;padding:.65rem 1rem}
+.composeBox a {color:#eed299}

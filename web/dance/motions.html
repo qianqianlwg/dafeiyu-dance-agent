@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><base href="/dance/">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>动作库 · 舞蹈调度台</title><link rel="stylesheet" href="review.css">
+</head>
+<body><main>
+<header class="header"><nav aria-label="返回"><a href="/dance">← 排练厅</a><a href="/dance/compose">新建调度</a></nav><p class="eyebrow">动谱 / 动作管理</p><h1>动作库</h1><p class="explainer">逐条看动作，决定是否留给 AI 编舞。只有已审并开启的全身动作进入编舞候选；停用不会删除素材或影响已存作品。</p>
+<div class="summary" role="status" id="summary">正在读取动作库…</div></header>
+<div class="layout">
+<aside class="panel library" aria-label="动作列表">
+<div class="filters"><label class="search">搜索<input type="search" id="query" placeholder="编号、动作名、来源…"></label>
+<label>舞种分类<select id="group"><option value="">全部舞种</option></select></label>
+<label>审核状态<select id="status"><option value="">全部状态</option><option value="pending">待审</option><option value="enabled">已开启</option><option value="passed">已审 · 开启</option><option value="disabled">已停用</option><option value="withdrawn">历史下架</option></select></label></div>
+<div id="count" class="count"></div><div id="items" class="items"></div>
+</aside>
+<section class="panel detail" aria-label="预览与审核">
+<div class="detail-head"><div><p id="meta" class="eyebrow"></p><h2 id="title">选择一个动作</h2></div><span id="badge" class="badge" hidden></span></div>
+<div class="stage"><div class="pane"><span>人形</span><div id="human" class="host"></div></div><div class="pane"><span>青瓷</span><div id="robot" class="host"></div></div></div>
+<div id="previewState" class="notice" role="status"></div>
+<input id="seek" type="range" min="0" max="0" value="0" step="1" aria-label="预览进度" disabled>
+<div class="toolbar"><button id="play" type="button" disabled>播放</button><button id="camera" type="button" disabled>切换视角</button><span id="clock">— / —</span></div>
+<p id="source" class="source"></p><p id="special" class="special" hidden></p>
+<div class="actions"><button id="pass" class="positive" type="button" disabled>通过并开启</button><button id="off" class="negative" type="button" disabled>停用</button><button id="reset" type="button" disabled>撤回审核</button></div>
+<div class="detail-footer"><div class="paging"><button type="button" id="prev">上一条</button><button type="button" id="next">下一条</button><button type="button" id="nextPending">下一个待审</button></div><div id="feedback" class="notice" role="status" aria-live="polite"></div></div>
+</section>
+</div></main>
+<script src="avatar.js"></script><script src="views.bundle.js"></script><script src="review.js"></script></body></html>

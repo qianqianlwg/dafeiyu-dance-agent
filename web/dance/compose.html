@@ -1,0 +1,11 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><base href="/dance/"><title>新建调度 · 动谱</title><link rel="stylesheet" href="deck.css"><link rel="stylesheet" href="compose.css"></head>
+<body><header><div class="brand"><span class="sig" aria-hidden="true">Ⅲ</span><div><b>动谱</b><i> / </i>舞蹈调度</div></div><nav class="links" aria-label="舞蹈导航"><a href="/dance">调度台</a><a href="/dance/motions">动作库</a></nav></header>
+<main class="composePage"><span class="kicker">DANCE / DISPATCH</span><h1>新建调度</h1><section class="panel composeBox">
+<p id="connection" role="status">正在读取本机配置…</p>
+<form id="dispatchForm"><label for="track">原曲</label><select id="track" required></select>
+<fieldset><legend>音乐范围</legend><label><input type="radio" name="mode" value="auto" checked>听完整原曲，自选连续 30–60 秒</label><label><input type="radio" name="mode" value="manual">指定片段</label>
+<div id="manual" hidden><label>原曲开始秒 <input type="number" id="start" value="0" min="0" step="1"></label><label>片长（秒） <input type="number" id="seconds" value="45" min="30" max="60" step="1"></label></div></fieldset>
+<label for="card">动作卡</label><select id="card"><option value="v1">V1 · 简卡版</option><option value="choreo">编舞版</option></select>
+<p>只使用提交时已审核且开启的全身动作。模型一次返回选段与舞谱；不自动重试、不制成 MP4。</p>
+<button class="gold" id="send" type="submit" disabled>开始调度</button></form>
+<p id="result" role="status"></p><a id="replay" hidden>打开舞台回放 →</a></section></main><script src="compose.js"></script></body></html>
