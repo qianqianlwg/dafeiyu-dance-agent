@@ -36,10 +36,12 @@ class DanceIntegration(unittest.TestCase):
                     assert parts[3]['inlineData']['mimeType']=='video/mp4'
                     assert parts[3]['videoMetadata']=={'fps':4}
                     assert f'{clip["no"]:03d} 号' in parts[0]['text']
+                    assert '"move":"010"' in parts[1]['text']
+                    assert ('"heard":false' in parts[1]['text']) == auto
                     width = math.ceil(30/min(clip['seconds'],2.0))
                     end = 30/width
                     speed = [1,10]
-                    rows = [dict(move=clip['no'],end=30 if i==width-1 else (i+1)*end,hit=(i+.5)*end,lead='脚步',
+                    rows = [dict(move=f'{clip["no"]:03d}',end=30 if i==width-1 else (i+1)*end,hit=(i+.5)*end,lead='脚步',
                                  speed=speed[i%2],name='交叉换重步',sound='鼓组保持律动',idea='收步落重，接入下一句侧移') for i in range(width)]
                     audit.update(requestedModel=self.model,returnedModel=self.model,finishReason='STOP',
                                  httpStatus=200,usageMetadata={'promptTokenCount':100})
@@ -55,6 +57,8 @@ class DanceIntegration(unittest.TestCase):
                 self.assertEqual(status['start'],mode.get('start',3))
                 self.assertEqual(status['playbackDuration'],31)
                 f = svc.folder(j.id)
+                self.assertEqual(read(f/'receipts/attempt-01.answer.json')['moves'][0]['move'],f'{clip["no"]:03d}')
+                self.assertEqual(read(f/'answer.json')['moves'][0]['move'],clip['no'])
                 self.assertEqual(read(f/'motion.json')['source']['n'],931)
                 p = read(f/'phrases.json')
                 self.assertEqual([x['blend'] for x in p[:3]],[0,.5,1.])

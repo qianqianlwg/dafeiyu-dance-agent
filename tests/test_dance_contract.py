@@ -127,6 +127,27 @@ class ProviderTests(TestCase):
         self.assertNotIn('streamOpenTimeout',marks)
 
 
+class ScoreContractTests(TestCase):
+    def test_model_contract_describes_clocks_and_accepts_model_facing_ids_only(self):
+        from src.dance.contract import decode_model_score, schema
+        spec=schema(True)
+        self.assertIn('原曲',spec['properties']['end']['description'])
+        fields=spec['properties']['moves']['items']['properties']
+        self.assertEqual(fields['move']['type'],'string')
+        self.assertIn('选段内',fields['end']['description'])
+        self.assertEqual((fields['speed']['minimum'],fields['speed']['maximum']),(1,10))
+        self.assertNotIn('heard',schema(False)['properties'])
+        original={'moves':[{'move':'010'},{'move':'1234'}]}
+        catalog=[{'no':10},{'no':1234}]
+        self.assertEqual([m['move'] for m in decode_model_score(original,catalog)['moves']],[10,1234])
+        self.assertEqual(original['moves'][0]['move'],'010')
+        for bad in (10,'10','0010',' 010','011',True):
+            with self.subTest(bad=bad),self.assertRaisesRegex(ValueError,'原样编号字符串'):
+                decode_model_score({'moves':[{'move':bad}]},catalog)
+        with self.assertRaisesRegex(ValueError,'heard=false'):
+            decode_model_score({'heard':False,'start':0,'end':0,'duration':0,'style':'','moves':[]},catalog)
+
+
 class LibraryTests(TestCase):
     def test_review_reset_disables_pending_in_subsequent_snapshots(self):
         with TemporaryDirectory() as tmp:
@@ -151,7 +172,7 @@ class FallbackTests(TestCase):
         from pathlib import Path
 
         valid={'heard':True,'start':2,'end':32,'duration':30,'style':'Hip-hop',
-               'moves':[dict(move=5,end=(i+1)*2,hit=i*2+1,speed=5,name='交叉步',lead='脚步',
+               'moves':[dict(move='005',end=(i+1)*2,hit=i*2+1,speed=5,name='交叉步',lead='脚步',
                              sound='鼓点',idea='换重接下句') for i in range(15)]}
         calls=[]
         refs=[]

@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import av
 
-from .contract import prompt_blocks, schema, validate
+from .contract import decode_model_score, prompt_blocks, schema, validate
 from .library import Library
 from .provider import ConfigurationError, StreamOpenTimeout, UnknownOutcome, attachment
 from .native_tempo import resolve_tempo
@@ -220,8 +220,9 @@ class DanceService:
 
             try:
                 response = provider(parts,response_schema,audit,publish,save_text)
-                dump(prefix.with_suffix('.answer.json'),response)
-                dump(folder/'answer.json',response)
+                dump(prefix.with_suffix('.answer.json'),response)  # Keep the model's original string IDs.
+                response = decode_model_score(response,catalog)
+                dump(folder/'answer.json',response)  # Local tooling and historical answers use integers.
                 validate(response,catalog,full,manual)
                 resolve_tempo(response,catalog)
                 audit['outcome'] = 'accepted'
