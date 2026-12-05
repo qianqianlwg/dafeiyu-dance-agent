@@ -178,7 +178,23 @@ def make_prompt(catalog, arm, *, full_seconds, prompt, manual=None):
     return '\n\n'.join(prompt_blocks(catalog, arm, full_seconds=full_seconds, prompt=prompt, manual=manual))
 
 
-def validate(answer, catalog, full_seconds, manual=None):
+class ScoreClockError(ValueError):
+    def __init__(self, message, code, **details):
+        super().__init__(message)
+        self.details = dict(code=code,**details)
+
+
+def coverage_error(answer, duration):
+    end = answer['moves'][-1]['end']
+    if end != duration:
+        gap = round(duration-end,6)
+        return ScoreClockError(f'末句没有准确覆盖音乐片段：末句 end={end:g} 秒，须覆盖到 {duration:g} 秒（差 {gap:g} 秒）。如末句素材不够，不能硬拉，改切点、换动作或补一句。',
+                               'score_coverage_gap',phrase=len(answer['moves']),end=end,
+                               expectedEnd=duration,missingSeconds=gap)
+    return None
+
+
+def validate(answer, catalog, full_seconds, manual=None, *, require_full_coverage=True):
     auto = manual is None
     if auto and isinstance(answer,dict) and answer.get('heard') is False:
         raise ValueError('模型报告未听到原曲（heard=false），没有可用舞谱')
@@ -209,11 +225,14 @@ def validate(answer, catalog, full_seconds, manual=None):
         end,hit = row['end'],row['hit']
         if (not all(finite_seconds(x) for x in (end,hit)) or
             not previous+0.10-1e-8<=end<=duration or not previous<=hit<=end):
-            raise ValueError(f'第 {i} 句的片内时间或重音无效')
+            raise ScoreClockError(f'第 {i} 句的片内时间或重音无效：须满足起点加 0.10 ≤ end ≤ 片长，且起点 ≤ hit ≤ end。',
+                                  'invalid_move_clock',phrase=i,start=previous,
+                                  end=end if finite_seconds(end) else None,
+                                  hit=hit if finite_seconds(hit) else None,expectedEnd=duration)
         for k in ('lead','name','sound','idea'):
             if not isinstance(row[k],str) or '\n' in row[k] or '\r' in row[k] or len(row[k])>500:
                 raise ValueError(f'第 {i} 句的 {k} 必须是单行文本')
         previous = end
-    if previous != duration:
-        raise ValueError('末句没有准确覆盖音乐片段')
+    if require_full_coverage and (error := coverage_error(answer,duration)):
+        raise error
     return start,duration

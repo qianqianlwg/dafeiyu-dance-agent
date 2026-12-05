@@ -96,9 +96,9 @@ def retime_source_seconds(t,begin,end,offset,plan=None):
     return np.clip(out,plan['sourceStart'],plan['sourceEnd'])
 
 
-def expand(score,cat,bank,*,bounded=False,anchors=None,preview_uniform=()):
+def expand(score,cat,bank,*,bounded=False,anchors=None,preview_uniform=(),collect_fit_errors=False):
     """Translate one source in-point into the older renderer's row representation."""
-    previous=0.;moves=[];plans=[];anchors={} if anchors is None else anchors;by_no={c['no']:c for c in cat}
+    previous=0.;moves=[];plans=[];fit_errors=[];anchors={} if anchors is None else anchors;by_no={c['no']:c for c in cat}
     for i,row in enumerate(score['moves'],1):
         if not isinstance(row,list) or len(row)!=7:raise ValueError(f'第{i}句必须是7列原速舞句')
         no,end,hit,offset,lead,blend,note=row
@@ -113,8 +113,13 @@ def expand(score,cat,bank,*,bounded=False,anchors=None,preview_uniform=()):
             try:plan=plan_retime(previous,hit,end,offset,length,source_hit=pin,asset_end=length)
             except ValueError as exc:
                 if i not in preview_uniform:
-                    raise TempoFitError(message+'；'+str(exc)+'，应换切点或动作。',
-                                        phrase=i,move=no,start=previous,end=end,hit=hit,length=length) from exc
+                    error = TempoFitError(message+'；'+str(exc)+'，应换切点或动作。',
+                                          phrase=i,move=no,start=previous,end=end,hit=hit,length=length)
+                    if not collect_fit_errors:
+                        raise error from exc
+                    fit_errors.append(error)
+                    previous=end
+                    continue
                 # Local preview only: drop this phrase's source landmark, not the rate or source bounds.
                 leg=_leg(previous,used,offset,length-offset);rate=leg['base'];sample=offset+(hit-previous)*rate
                 plan=dict(legs=[leg],sourceStart=offset,sourceEnd=length,sourceHit=sample,hitKind='preview-relaxed',
@@ -124,6 +129,12 @@ def expand(score,cat,bank,*,bounded=False,anchors=None,preview_uniform=()):
         ratio=lambda t:min(1.,t/length)
         moves.append([no,end,hit,ratio(offset),ratio(source_hit),ratio(source_end),lead,'无',0,blend,note])
         plans.append(plan);previous=end
+    if fit_errors:
+        first = fit_errors[0]
+        if len(fit_errors)>1:
+            first.details = {**first.details,'issues':[dict(e.details,message=str(e)) for e in fit_errors]}
+            first.args = (f'有 {len(fit_errors)} 句素材放不下；首处：{first}',)
+        raise first
     result={**score,'moves':moves}
     if bounded:result['retimePlans']=plans
     return result
@@ -136,4 +147,4 @@ def resolve_tempo(answer, catalog):
     for i, move in enumerate(answer['moves']):
         blend = 0 if not i else round(1 - .5*(move['speed']-1)/9, 2)
         native.append([move['move'], move['end'], move['hit'], 0, move['lead'], blend, move['idea']])
-    return expand({'moves': native}, catalog, bank, bounded=True)
+    return expand({'moves': native}, catalog, bank, bounded=True, collect_fit_errors=True)

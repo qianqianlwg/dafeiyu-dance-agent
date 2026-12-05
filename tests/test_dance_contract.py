@@ -601,6 +601,30 @@ class FallbackTests(TestCase):
         self.assertEqual((error['code'],error['phrase'],error['move']),('motion_does_not_fit',1,'005'))
         self.assertEqual((error['requiredSeconds'],error['sourceSeconds']),(2.4,2.0))
 
+    def test_reports_all_motion_fit_errors_without_altering_authored_spans(self):
+        from src.dance.native_tempo import TempoFitError, resolve_tempo
+        catalog = [{'no':5,'id':'sample','take':'one','frames':61}]
+        row = dict(move=5,speed=5,lead='',idea='')
+        authored = {'moves':[{**row,'end':2.4,'hit':1.2},{**row,'end':4.4,'hit':3.4},
+                             {**row,'end':7.0,'hit':5.7}]}
+        with self.assertRaises(TempoFitError) as caught:
+            resolve_tempo(authored,catalog)
+        issues = caught.exception.details['issues']
+        self.assertEqual([(e['phrase'],e['move'],e['start'],e['end'],e['requiredSeconds']) for e in issues],
+                         [(1,'005',0.0,2.4,2.4),(3,'005',4.4,7.0,2.6)])
+
+    def test_feedback_reports_coverage_and_fit_in_one_repair(self):
+        moves = [dict(move='005',end=2.4,hit=1)]+[
+            dict(move='005',end=2.4+i*1.9,hit=2.4+(i-1)*1.9+.8) for i in range(1,15)]
+        score = dict(heard=True,start=2,end=32,style='流行',moves=moves)
+        result,calls,receipts=self.scenario([score,'valid'],['valid'],['valid'])
+        self.assertEqual(result['start'],2)
+        self.assertEqual(calls,['carbon','carbon'])
+        err=receipts[0]['validationError']
+        self.assertEqual((err['code'],err['missingSeconds']),('score_coverage_gap',1.0))
+        self.assertEqual([(e['code'],e['phrase']) for e in err['issues']],
+                         [('score_coverage_gap',15),('motion_does_not_fit',1)])
+
     def test_second_invalid_score_does_not_switch_models(self):
         error,calls,receipts=self.scenario([{'moves':[]},'short_motion'],['valid'],['valid'])
         self.assertIsInstance(error,ValueError)
