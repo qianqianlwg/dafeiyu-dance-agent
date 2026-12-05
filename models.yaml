@@ -197,7 +197,7 @@ models:
         description: 舞蹈编舞兜底模型
         temperature: 0.25
         thinking_enabled: true
-        effort: low
+        effort: medium
 
 default_model_provider: multi
 
