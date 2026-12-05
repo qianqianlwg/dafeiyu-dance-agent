@@ -8,7 +8,7 @@ import unittest
 
 from src.config.loader import ConfigLoader
 from src.dance.contract import make_prompt, prompt_blocks, validate
-from src.dance.service import DanceService, duration
+from src.dance.service import DanceService, MODEL_AUDIO_BYTES, duration
 from src.dance.storage import ASSETS, read
 
 
@@ -32,13 +32,13 @@ class DanceIntegration(unittest.TestCase):
                 model = 'gemini-4-neon'
                 thinking = 'LOW'
                 def __call__(self,parts,schema,audit,publish,save_text,*,tool_history,log_io):
-                    audio = out/'received.mp3'
+                    audio = out/'received.ogg'
                     audio.write_bytes(base64.b64decode(parts[2]['inlineData']['data']))
                     auto = 'heard' in schema['required']
                     calls.append((auto,duration(audio)))
-                    assert audio.stat().st_size <= duration(audio)*16_000/8 + 12_000
+                    assert audio.stat().st_size <= MODEL_AUDIO_BYTES
                     assert len(parts)==3 and all(set(p)=={'text'} for p in parts[:2])
-                    assert parts[2]['inlineData']['mimeType']=='audio/mpeg'
+                    assert parts[2]['inlineData']['mimeType']=='audio/ogg'
                     assert '图鉴' not in parts[0]['text']
                     assert f'{clip["no"]:03d},{clip["speedScore"]}/10,' in parts[0]['text']
                     assert '"move":"010"' in parts[1]['text']
@@ -73,8 +73,11 @@ class DanceIntegration(unittest.TestCase):
                 self.assertLessEqual(p[1]['actualBlend'],.5)
                 self.assertAlmostEqual(duration(f/'audio.m4a'),31,delta=.08)
                 receipt = read(f/'receipts/attempt-01.json')
-                self.assertEqual(receipt['mediaPartOrder'],['text','text','audio/mpeg'])
+                self.assertEqual(receipt['mediaPartOrder'],['text','text','audio/ogg'])
                 self.assertNotIn('visualBytes',receipt)
+                self.assertLessEqual(receipt['audioBytes'],MODEL_AUDIO_BYTES)
+                self.assertAlmostEqual(receipt['audioSeconds'],calls[-1][1],delta=.001)
+                self.assertTrue((f/'model-audio.ogg').read_bytes().startswith(b'OggS'))
                 self.assertFalse(list(f.glob('*.mp4')))
             self.assertEqual(len(calls),2)
             self.assertTrue(calls[0][0]); self.assertAlmostEqual(calls[0][1],track['duration'],delta=.16)

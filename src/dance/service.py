@@ -20,6 +20,9 @@ from .storage import ASSETS, atomic, child, dump, ffmpeg, read, sha
 
 AUDIO = {'.mp3','.m4a','.wav','.flac','.aac','.ogg','.opus'}
 TERMINAL = {'ready','failed','unknown','interrupted'}
+MODEL_AUDIO_BYTES = 100_000
+MODEL_AUDIO_MIME = 'audio/ogg'
+MAX_PENDING = 3
 ID = re.compile(r'[a-zA-Z0-9_-]{1,75}')
 
 
@@ -43,18 +46,30 @@ def encode(assets, source, dest, *, manual=None, replay=False, full_seconds=None
         seconds = manual[1]
         command += ['-af',f'atrim=duration={seconds},asetpts=PTS-STARTPTS,apad=pad_dur=1','-t',str(seconds+1),
                     '-c:a','aac','-b:a','128k','-movflags','+faststart']
-    else:
-        if manual is not None:
-            command += ['-t',str(manual[1])]
-        budget = 3_000_000
-        seconds = manual[1] if manual is not None else full_seconds
-        if seconds*16*125+12000>budget:
-            raise ValueError('整曲无法在 3 MB 以内完整编码；未裁短或发送')
-        command += ['-ar','24000','-ac','1','-c:a','libmp3lame','-b:a','16k']
-    subprocess.run(command+[str(dest)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=120,check=True)
-    expected = manual[1]+int(replay) if manual is not None else full_seconds
-    if abs(duration(dest)-expected)>.16 or (not replay and dest.stat().st_size>3_000_000):
-        raise ValueError('音频编码校验不通过，未提交错误时钟')
+        subprocess.run(command+[str(dest)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=120,check=True)
+        if abs(duration(dest)-(seconds+1))>.16:
+            raise ValueError('回放音频编码校验不通过')
+        return
+
+    seconds = manual[1] if manual is not None else full_seconds
+    if manual is not None:
+        command += ['-t',str(seconds)]
+    # Budget encoded media (not Base64), reserving room for Ogg pages and packet headers.
+    # Round down to keep short songs close to the cap without ever trimming a full track.
+    bitrate = min(24_000,int((MODEL_AUDIO_BYTES-7000)*8/seconds)//200*200)
+    for _ in range(4):
+        if bitrate < 500:
+            break
+        subprocess.run(command+['-ar','16000','-ac','1','-c:a','libopus','-b:a',str(bitrate),
+                       '-vbr','off','-application','audio','-frame_duration','60',str(dest)],
+                       stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=120,check=True)
+        size = dest.stat().st_size
+        if size<=MODEL_AUDIO_BYTES:
+            if abs(duration(dest)-seconds)>.16:
+                raise ValueError('音频编码校验不通过，未提交错误时钟')
+            return
+        bitrate = min(bitrate-200,int(bitrate*MODEL_AUDIO_BYTES/size*.95)//200*200)
+    raise ValueError('音频无法在 100 KB 以内完整编码；未裁短或发送')
 
 
 @dataclass(frozen=True)
@@ -69,7 +84,7 @@ class DanceService:
         self.provider, self.prompt = provider, prompt
         self.fallback_providers = tuple(fallback_providers)
         self.render_fn = render_fn
-        self.executor = ThreadPoolExecutor(max_workers=1,thread_name_prefix='dance')
+        self.executor = ThreadPoolExecutor(max_workers=MAX_PENDING,thread_name_prefix='dance')
         self.lock = RLock()
         self.pending = set()
 
@@ -135,7 +150,7 @@ class DanceService:
         if not catalog:
             raise ValueError('没有可用的过审全身动作，请先在动作库审核')
         with self.lock:
-            if len(self.pending)>=3:
+            if len(self.pending)>=MAX_PENDING:
                 raise ValueError('调度队列已满，请稍后再提交')
             job_id = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'-'+uuid4().hex[:10]
             folder = self.folder(job_id); folder.mkdir(parents=True)
@@ -168,11 +183,11 @@ class DanceService:
             snapshot = read(folder/'snapshot.json')
             if sha(path)!=snapshot['sourceHash'] or any(sha(c['path'])!=c['clipSha256'] for c in catalog):
                 raise ValueError('原曲或动作素材在排队后被替换，未提交请求')
-            upload = folder/'model-audio.mp3'
+            upload = folder/'model-audio.ogg'
             encode(self.assets,path,upload,manual=manual,full_seconds=full)
             shared, task = prompt_blocks(catalog,card,full_seconds=full,manual=manual,prompt=self.prompt)
             atomic(folder/'prompt.txt',shared+'\n\n'+task)
-            parts = [{'text':shared},{'text':task},attachment(upload,'audio/mpeg')]
+            parts = [{'text':shared},{'text':task},attachment(upload,MODEL_AUDIO_MIME)]
             response = self._compose_score(folder, parts, catalog, full, manual, upload)
             self._bake(folder,path,catalog,response,full,manual)
         except UnknownOutcome as e:
@@ -188,7 +203,7 @@ class DanceService:
         attempts.extend((f'第 {i} 次兜底',provider,()) for i,provider in enumerate(self.fallback_providers,1))
         input_audit = dict(audioBytes=upload.stat().st_size,audioSha256=sha(upload),
                            audioInputMode='whole-track-base64' if manual is None else 'segment-base64',
-                           audioSeconds=duration(upload) if upload.suffix=='.mp3' else None,
+                           audioSeconds=duration(upload) if upload.suffix.lower() in AUDIO else None,
                            mediaPartOrder=[p.get('inlineData',{}).get('mimeType','text') for p in parts])
         if parts and 'text' in parts[0]:
             input_audit['sharedPrefixSha256'] = hashlib.sha256(parts[0]['text'].encode()).hexdigest()
