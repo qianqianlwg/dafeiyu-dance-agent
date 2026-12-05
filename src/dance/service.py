@@ -11,11 +11,11 @@ from uuid import uuid4
 
 import av
 
-from .contract import decode_model_score, prompt_blocks, schema, validate
+from .contract import prompt_blocks, validate
 from .io_log import AttemptLog
 from .library import Library
 from .provider import ConfigurationError, FirstVisibleTimeout, UnknownOutcome, attachment
-from .native_tempo import resolve_tempo
+from .score_tool import score_tool
 from .storage import ASSETS, atomic, child, dump, ffmpeg, read, sha
 
 AUDIO = {'.mp3','.m4a','.wav','.flac','.aac','.ogg','.opus'}
@@ -186,7 +186,6 @@ class DanceService:
     def _compose_score(self, folder, parts, catalog, full, manual, upload):
         attempts = [('首次编舞',self.provider,())]
         attempts.extend((f'第 {i} 次兜底',provider,()) for i,provider in enumerate(self.fallback_providers,1))
-        response_schema = schema(manual is None,self.prompt)
         input_audit = dict(audioBytes=upload.stat().st_size,audioSha256=sha(upload),
                            audioInputMode='whole-track-base64' if manual is None else 'segment-base64',
                            audioSeconds=duration(upload) if upload.suffix=='.mp3' else None,
@@ -210,15 +209,16 @@ class DanceService:
                 atomic(prefix.with_suffix('.txt'),text)
                 atomic(folder/'response.txt',text)
 
+            # Same structured-tool pattern as the other agent: declare args_schema, then invoke(args).
+            tool = score_tool(catalog,full,manual,self.prompt,
+                              save_score=lambda score:dump(folder/'answer.json',score),
+                              warnings=audit.setdefault('warnings',[]))
             try:
-                submission = provider(parts,response_schema,audit,publish,save_text,tool_history=history,log_io=log_io)
+                submission = provider(parts,tool.args_schema,audit,publish,save_text,tool_history=history,log_io=log_io)
                 raw = submission.args
                 dump(prefix.with_suffix('.answer.json'),raw)  # Keep the model's original string IDs.
                 try:
-                    response = decode_model_score(raw,catalog,manual=manual,warnings=audit.setdefault('warnings',[]))
-                    dump(folder/'answer.json',response)  # Local tooling and historical answers use integers.
-                    validate(response,catalog,full,manual)
-                    resolve_tempo(response,catalog)
+                    response = tool.invoke(raw)
                 except ValueError as e:
                     detail = str(e)[:300]
                     error = {'code':'invalid_score', **getattr(e,'details',{}), 'message':detail}

@@ -14,6 +14,30 @@ UNUSABLE_FINISH = {'MAX_TOKENS','SAFETY','RECITATION','BLOCKLIST','PROHIBITED_CO
                    'IMAGE_SAFETY','IMAGE_PROHIBITED_CONTENT','IMAGE_RECITATION'}
 
 
+
+def score_call(parts):
+    """Select the first score call, joining ORCA's observed name-only + args-only pair."""
+    for i, part in enumerate(parts):
+        call = part['functionCall']
+        if not isinstance(call,dict) or call.get('name')!=SCORE_TOOL:
+            continue
+        args = call.get('args')
+        if (args is None or args == {}) and i+1<len(parts):
+            tail = parts[i+1]
+            continuation = tail['functionCall']
+            if (isinstance(continuation,dict) and not continuation.get('name')
+                    and isinstance(continuation.get('args'),dict) and continuation['args']
+                    and (not call.get('id') or not continuation.get('id') or call['id']==continuation['id'])):
+                joined_call = {**call,'args':continuation['args']}
+                if not joined_call.get('id') and continuation.get('id'):
+                    joined_call['id'] = continuation['id']
+                joined = {**tail,**part,'functionCall':joined_call}
+                return i,part,joined,True
+        if isinstance(args,dict):
+            return i,part,part,False
+    return None,None,None,False
+
+
 @dataclass(frozen=True)
 class ScoreSubmission:
     args: dict
@@ -86,7 +110,7 @@ def parse_body(text):
 
 
 class Gemini:
-    def __init__(self, endpoint, model, thinking, key, temperature=.25, timeout=480, first_visible_timeout=60):
+    def __init__(self, endpoint, model, thinking, key, temperature=.25, timeout=480, first_visible_timeout=100):
         self.endpoint = urlsplit(endpoint)
         if (self.endpoint.scheme != 'https' or not self.endpoint.hostname or self.endpoint.username is not None
                 or self.endpoint.password is not None or self.endpoint.query or self.endpoint.fragment):
@@ -111,7 +135,9 @@ class Gemini:
         use_tool = tool_history is not None
         if use_tool:
             request['contents'].extend(tool_history)
-            request['tools'] = [{'functionDeclarations':[{'name':SCORE_TOOL,'parametersJsonSchema':schema}]}]
+            request['tools'] = [{'functionDeclarations':[{'name':SCORE_TOOL,
+                'description':'Submit the full choreography score as structured JSON arguments.',
+                'parametersJsonSchema':schema}]}]
             request['toolConfig'] = {'functionCallingConfig':{'mode':'ANY','allowedFunctionNames':[SCORE_TOOL]}}
             audit['responseFormat'] = 'function_call'
         else:
@@ -224,13 +250,14 @@ class Gemini:
             check_deadline()
             consume(); mark('streamEnd')
             call_parts = [p for p in model_parts if 'functionCall' in p and not p.get('thought')]
-            accepted_part = next((p for p in call_parts if isinstance(p['functionCall'],dict)
-                                  and p['functionCall'].get('name')==SCORE_TOOL
-                                  and isinstance(p['functionCall'].get('args'),dict)),None)
+            call_index, source_part, accepted_part, joined = score_call(call_parts)
             if use_tool:
                 audit['toolCallCount'] = len(call_parts)
                 if accepted_part is not None:
-                    audit['selectedToolCall'] = next(i for i,p in enumerate(call_parts,1) if p is accepted_part)
+                    audit['selectedToolCall'] = call_index+1
+                if joined:
+                    audit['toolCallFragmentsJoined'] = True
+                    audit.setdefault('warnings',[]).append('已拼接分开发送的工具名与舞谱参数')
                 if len(call_parts)>1:
                     audit.setdefault('warnings',[]).append(f'收到 {len(call_parts)} 条工具调用，仅处理第一条可解析的舞谱调用')
             audit['returnedModel'] = version
@@ -257,7 +284,8 @@ class Gemini:
                 texts[:] = [json.dumps(args,ensure_ascii=False,separators=(',',':'))]
                 mark('parsed')
                 # Continuation is for the selected call only; the raw log still has every call.
-                history_parts = [p for p in model_parts if 'functionCall' not in p or p is accepted_part]
+                history_parts = [accepted_part if p is source_part else p for p in model_parts
+                                 if 'functionCall' not in p or p is source_part]
                 return ScoreSubmission(args,{'role':'model','parts':history_parts},call.get('id'))
             text = ''.join(texts)
             if self.key in text:

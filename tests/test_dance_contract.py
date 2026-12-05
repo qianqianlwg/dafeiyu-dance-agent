@@ -134,6 +134,34 @@ class ProviderTests(TestCase):
             actual = [r['line'].encode('utf-8',errors='surrogateescape') for r in rows[2:]]
             self.assertEqual(actual,body[:-1]+[b': [REDACTED] \xff\n'])
 
+    def test_orca_split_score_call_is_joined_before_invoking_tool(self):
+        head = {'functionCall':{'name':SCORE_TOOL,'args':{}},'thoughtSignature':'opaque'}
+        continuation = {'functionCall':{'name':'','args':{'moves':[],'style':'流行'}}}
+        unrelated = {'functionCall':{'name':SCORE_TOOL,'args':{'moves':[],'style':'忽略'}}}
+        events = [dict(candidates=[dict(content={'parts':[p]},finishReason='STOP')])
+                  for p in (head,continuation,unrelated)]
+        response = mock.Mock(status=200)
+        response.getheader.return_value = 'text/event-stream'
+        response.readline.side_effect = io.BytesIO(b''.join(b'data: '+json.dumps(e).encode()+b'\n\n' for e in events)).readline
+        gateway = mock.Mock()
+        gateway.getresponse.return_value = response
+        client = Gemini('https://model.invalid/api/v1beta','gemini-3.8-flash','LOW','test-key')
+        with mock.patch('src.dance.provider.http.client.HTTPSConnection',return_value=gateway):
+            audit = {}
+            submission = client([],{},audit,lambda:None,lambda _:None,tool_history=())
+        self.assertEqual(submission.args,continuation['functionCall']['args'])
+        self.assertEqual(submission.model_content['parts'],[{'functionCall':{'name':SCORE_TOOL,
+            'args':submission.args},'thoughtSignature':'opaque'}])
+        self.assertEqual((audit['toolCallCount'],audit['selectedToolCall']),(3,1))
+        self.assertTrue(audit['toolCallFragmentsJoined'])
+        self.assertEqual(audit['timing']['firstVisibleTimeoutMs'],100000)
+
+    def test_split_tool_calls_with_different_ids_are_not_joined(self):
+        from src.dance.provider import score_call
+        head = {'functionCall':{'name':SCORE_TOOL,'args':{},'id':'one'}}
+        tail = {'functionCall':{'name':'','args':{'moves':[]},'id':'two'}}
+        self.assertEqual(score_call([head,tail]),(0,head,head,False))
+
     def test_orca_json_fence_with_false_heard_is_not_success(self):
         from src.dance.provider import parse_body
         from src.dance.contract import validate
@@ -376,7 +404,7 @@ class FallbackTests(TestCase):
                 self.model=name
                 self.responses=iter(items)
             def __call__(self,parts,schema,audit,publish,save_text,*,tool_history,log_io):
-                calls.append(self.model); refs.append((id(parts),id(schema))); histories.append(tool_history)
+                calls.append(self.model); refs.append((id(parts),json.dumps(schema,sort_keys=True))); histories.append(tool_history)
                 audit['usageMetadata']={'promptTokenCount':16}
                 audit['httpStatus']=200
                 value=next(self.responses)
