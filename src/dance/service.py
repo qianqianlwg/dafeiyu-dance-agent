@@ -15,7 +15,6 @@ from .contract import decode_model_score, prompt_blocks, schema, validate
 from .library import Library
 from .provider import ConfigurationError, StreamOpenTimeout, UnknownOutcome, attachment
 from .native_tempo import resolve_tempo
-from .references import grid
 from .storage import ASSETS, atomic, child, dump, ffmpeg, read, sha
 
 AUDIO = {'.mp3','.m4a','.wav','.flac','.aac','.ogg','.opus'}
@@ -64,14 +63,14 @@ class Job:
 
 
 class DanceService:
-    def __init__(self, provider, *, assets=ASSETS, policy='', grid_builder=grid, render_fn=None,
+    def __init__(self, provider, *, assets=ASSETS, policy='', render_fn=None,
                  retry_on_failure=False, fallback_provider=None):
         self.assets = Path(assets)
         self.library = Library(self.assets)
         self.provider, self.policy = provider, policy
         self.retry_on_failure = retry_on_failure
         self.fallback_provider = fallback_provider
-        self.grid_builder, self.render_fn = grid_builder, render_fn
+        self.render_fn = render_fn
         self.executor = ThreadPoolExecutor(max_workers=1,thread_name_prefix='dance')
         self.lock = RLock()
         self.pending = set()
@@ -173,13 +172,10 @@ class DanceService:
                 raise ValueError('原曲或动作素材在排队后被替换，未提交请求')
             upload = folder/'model-audio.mp3'
             encode(self.assets,path,upload,manual=manual,full_seconds=full)
-            atlas,pages = self.grid_builder(catalog,self.assets)
-            shared, task = prompt_blocks(catalog,card,pages,full_seconds=full,manual=manual,policy=self.policy)
+            shared, task = prompt_blocks(catalog,card,full_seconds=full,manual=manual,policy=self.policy)
             atomic(folder/'prompt.txt',shared+'\n\n'+task)
-            video = attachment(atlas,'video/mp4')
-            video['videoMetadata'] = {'fps':4}
-            parts = [{'text':shared},{'text':task},attachment(upload,'audio/mpeg'),video]
-            response = self._compose_score(folder, parts, catalog, full, manual, upload, atlas)
+            parts = [{'text':shared},{'text':task},attachment(upload,'audio/mpeg')]
+            response = self._compose_score(folder, parts, catalog, full, manual, upload)
             self._bake(folder,path,catalog,response,full,manual)
         except UnknownOutcome as e:
             self.state(folder,'unknown',error=str(e))
@@ -189,15 +185,14 @@ class DanceService:
             with self.lock:
                 self.pending.discard(folder.name)
 
-    def _compose_score(self, folder, parts, catalog, full, manual, upload, atlas):
+    def _compose_score(self, folder, parts, catalog, full, manual, upload):
         attempts = [('单次编舞',self.provider)]
         if self.retry_on_failure:
             attempts.append(('同模型重试',self.provider))
         if self.fallback_provider is not None:
             attempts.append(('兜底编舞',self.fallback_provider))
         response_schema = schema(manual is None)
-        input_audit = dict(audioBytes=upload.stat().st_size,visualBytes=atlas.stat().st_size,
-                           audioSha256=sha(upload),visualSha256=sha(atlas),
+        input_audit = dict(audioBytes=upload.stat().st_size,audioSha256=sha(upload),
                            audioInputMode='whole-track-base64' if manual is None else 'segment-base64',
                            audioSeconds=duration(upload) if upload.suffix=='.mp3' else None,
                            mediaPartOrder=[p.get('inlineData',{}).get('mimeType','text') for p in parts])

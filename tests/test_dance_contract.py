@@ -196,7 +196,7 @@ class FallbackTests(TestCase):
                              fallback_provider=Fake('flash',flash) if flash else None)
             try:
                 result=svc._compose_score(path,[{'text':'fixture'}],
-                    [{'no':5,'id':'x','take':'v','frames':61}],100,None,fixture,fixture)
+                    [{'no':5,'id':'x','take':'v','frames':61}],100,None,fixture)
             except (UnknownOutcome,ConfigurationError,ValueError,RuntimeError) as e:
                 result=e
             finally:

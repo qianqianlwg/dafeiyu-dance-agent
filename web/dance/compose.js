@@ -2,7 +2,7 @@
  const e=id=>document.getElementById(id);
  const form=e('dispatchForm'),button=e('send'),status=e('result'),replay=e('replay');
  let session;
- const state={queued:'排队中',extracting:'准备音频和已审动作图鉴',choreographing:'等待模型返回舞谱',solving:'本地解算动作和交接',ready:'可回放',failed:'未完成',unknown:'请求结果未知',interrupted:'进程已中断'};
+ const state={queued:'排队中',extracting:'准备音频和已审动作卡',choreographing:'等待模型返回舞谱',solving:'本地解算动作和交接',ready:'可回放',failed:'未完成',unknown:'请求结果未知',interrupted:'进程已中断'};
  const terminal=['ready','failed','unknown','interrupted'];
  async function json(url,options) {
   const r=await fetch(url,{cache:'no-store',...options});
