@@ -47,7 +47,7 @@ def encode(assets, source, dest, *, manual=None, replay=False, full_seconds=None
             command += ['-t',str(manual[1])]
         budget = 3_000_000
         seconds = manual[1] if manual is not None else full_seconds
-        bitrate = next((k for k in (40,32,24,16) if seconds*k*125+12000<=budget),None)
+        bitrate = next((k for k in (32,24,16) if seconds*k*125+12000<=budget),None)
         if bitrate is None:
             raise ValueError('整曲无法在 3 MB 以内完整编码；未裁短或发送')
         command += ['-ar', '32000' if bitrate>=32 else '24000','-ac','1','-c:a','libmp3lame','-b:a',f'{bitrate}k']

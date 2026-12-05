@@ -32,7 +32,7 @@ class DanceIntegration(unittest.TestCase):
                     audio.write_bytes(base64.b64decode(parts[2]['inlineData']['data']))
                     auto = 'heard' in schema['required']
                     calls.append((auto,duration(audio)))
-                    assert audio.stat().st_size <= duration(audio)*40_000/8 + 12_000
+                    assert audio.stat().st_size <= duration(audio)*32_000/8 + 12_000
                     assert len(parts)==3 and all(set(p)=={'text'} for p in parts[:2])
                     assert parts[2]['inlineData']['mimeType']=='audio/mpeg'
                     assert '图鉴' not in parts[0]['text']
