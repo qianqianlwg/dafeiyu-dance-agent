@@ -71,6 +71,35 @@ class ProviderTests(TestCase):
         self.assertEqual(saved,['{"ok":false}','{"ok":true}'])
         self.assertIn('firstVisible',audit['timing']['atMs'])
 
+    def test_complete_tool_does_not_require_model_version_or_stop(self):
+        spec = {'type':'object'}
+        for version,reason,verification in ((None,None,'missing'),('other','OTHER','different'),
+                                            (None,'STOP','missing'),(None,'MAX_TOKENS',None),
+                                            ('gemini-4-neon','SAFETY',None)):
+            with self.subTest(version=version,reason=reason):
+                candidate = {'content':{'parts':[{'functionCall':{'name':SCORE_TOOL,'args':{'moves':[]}}}]}}
+                if reason is not None:
+                    candidate['finishReason'] = reason
+                event = {'candidates':[candidate]}
+                if version is not None:
+                    event['modelVersion'] = version
+                response = mock.Mock(status=200)
+                response.getheader.return_value = 'text/event-stream'
+                response.readline.side_effect = io.BytesIO(b'data: '+json.dumps(event).encode()+b'\n\n').readline
+                gateway = mock.Mock()
+                gateway.getresponse.return_value = response
+                client = Gemini('https://model.invalid/api/v1beta','gemini-4-neon','LOW','test-key')
+                with mock.patch('src.dance.provider.http.client.HTTPSConnection',return_value=gateway):
+                    audit = {}
+                    if verification is None:
+                        with self.assertRaisesRegex(ValueError,'截断、拦截'):
+                            client([],spec,audit,lambda:None,lambda _:None,tool_history=())
+                    else:
+                        result = client([],spec,audit,lambda:None,lambda _:None,tool_history=())
+                        self.assertEqual(result.args,{'moves':[]})
+                        self.assertEqual(audit['modelVerification'],verification)
+                        self.assertTrue(audit['warnings'])
+
     def test_orca_json_fence_with_false_heard_is_not_success(self):
         from src.dance.provider import parse_body
         from src.dance.contract import validate
@@ -202,7 +231,7 @@ class ScoreContractTests(TestCase):
                 self.assertEqual(json.loads(task.splitlines()[-1])['move'],'010')
         self.assertEqual(clip['descriptions']['v1'],src)
 
-    def test_model_contract_describes_clocks_and_accepts_model_facing_ids_only(self):
+    def test_model_contract_describes_clocks_and_normalizes_approved_ids(self):
         from src.dance.contract import decode_model_score, schema
         prompt=ConfigLoader().get_agent('dance').prompt_config
         spec=schema(True,prompt)
@@ -216,11 +245,38 @@ class ScoreContractTests(TestCase):
         catalog=[{'no':10},{'no':1234}]
         self.assertEqual([m['move'] for m in decode_model_score(original,catalog)['moves']],[10,1234])
         self.assertEqual(original['moves'][0]['move'],'010')
-        for bad in (10,'10','0010',' 010','011',True):
-            with self.subTest(bad=bad),self.assertRaisesRegex(ValueError,'原样编号字符串'):
+        for good in (10,'10','0010',' 010'):
+            self.assertEqual(decode_model_score({'moves':[{'move':good}]},catalog)['moves'][0]['move'],10)
+        for bad in ('011',True,10.1,[],None):
+            with self.subTest(bad=bad),self.assertRaisesRegex(ValueError,'不在本次已审动作池'):
                 decode_model_score({'moves':[{'move':bad}]},catalog)
         with self.assertRaisesRegex(ValueError,'heard=false'):
             decode_model_score({'heard':False,'start':0,'end':0,'duration':0,'style':'','moves':[]},catalog)
+
+
+    def test_normalizes_display_fields_duration_and_only_subframe_time_errors(self):
+        from src.dance.contract import decode_model_score, validate
+        catalog = [{'no':10,'title':'换重步'}]
+        raw = dict(heard=True,start=10,end=40,duration=99,other='ignored',moves=[
+            dict(move='10',end=15,hit=3,speed='7',sound='鼓点\n留白',extra='ignored'),
+            dict(move=10,end=29.98,hit=30.01,speed=None)])
+        warnings=[]
+        answer = decode_model_score(raw,catalog,warnings=warnings)
+        self.assertEqual(validate(answer,catalog,50),(10,30))
+        self.assertEqual([r['speed'] for r in answer['moves']],[7,5])
+        self.assertEqual(answer['moves'][0]['sound'],'鼓点 留白')
+        self.assertEqual(answer['moves'][1]['name'],'换重步')
+        self.assertEqual(answer['moves'][1]['idea'],'')
+        self.assertEqual((answer['moves'][1]['end'],answer['moves'][1]['hit']),(30,30))
+        self.assertEqual(len(warnings),2)
+        self.assertNotIn('other',answer)
+        self.assertNotIn('extra',answer['moves'][0])
+        raw['moves'][1].update(end=29.8,hit=29)
+        with self.assertRaisesRegex(ValueError,'末句'):
+            validate(decode_model_score(raw,catalog),catalog,50)
+        raw['moves'][1].update(end=30,hit=32)
+        with self.assertRaisesRegex(ValueError,'重音无效'):
+            validate(decode_model_score(raw,catalog),catalog,50)
 
 
 class LibraryTests(TestCase):

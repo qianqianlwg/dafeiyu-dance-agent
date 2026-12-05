@@ -119,6 +119,10 @@ const ModelBilling = (() => {
       const stage = `${request.stage} ${request.attempt || 1} · ${request.model}${request.thinkingLevel ? ' / '+request.thinkingLevel : ''}${request.httpStatus && request.httpStatus !== 200 ? ' · HTTP '+request.httpStatus : ''}`;
       const row = add('td', [stage, c.input === null || c.input < 0 ? '—' : fmt(c.input), fmt(c.output), fmt(c.read), fmt(c.write),
         c.base === null ? '—' : money(c.base) + (c.unpricedCache.length ? '（仅已知项）' : ''), c.quotes.length ? '' : c.reason]);
+      for (const warning of request.warnings || []) row.cells[0].append(node('div', warning));
+      if (request.modelVerification === 'different' && request.requestedModel) {
+        row.cells[0].append(node('div', '请求模型：'+request.requestedModel));
+      }
       row.cells[1].title = `回执总输入 ${fmt(c.prompt)}；普通输入扣除单列的缓存读和写。`;
       row.cells[2].title = `正文 ${fmt(c.text)} + 思考 ${fmt(c.thoughts)}`;
       for (const quote of c.quotes) {

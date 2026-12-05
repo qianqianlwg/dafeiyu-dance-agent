@@ -197,6 +197,8 @@ def request_receipts(job_id: str):
     for i,(stage,path) in enumerate(sources,1):
         v=read(path)
         requests.append(dict(stage=stage or v.get('task','编舞'),attempt=v.get('attempt',i),model=v.get('returnedModel') or v.get('requestedModel') or record['model'],
+                             requestedModel=v.get('requestedModel'),returnedModel=v.get('returnedModel'),
+                             modelVerification=v.get('modelVerification'),warnings=v.get('warnings',[]),
                              provider=v.get('provider'),thinkingLevel=(v.get('generationConfig') or {}).get('thinkingConfig',{}).get('thinkingLevel'),
                              usage=v.get('usageMetadata',{}),httpStatus=v.get('httpStatus'),finishReason=v.get('finishReason'),
                              error=bool(v.get('error')),outcome=v.get('outcome'),errorDetail=v.get('errorDetail'),timing=v.get('timing',{}),submitted=v.get('submitted'),ended=v.get('ended')))

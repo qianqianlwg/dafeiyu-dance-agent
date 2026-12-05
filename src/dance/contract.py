@@ -4,7 +4,7 @@ import math
 import re
 from string import Template
 
-SELECTION_TYPES = {'heard':'boolean','start':'integer','end':'integer','duration':'integer'}
+SELECTION_TYPES = {'heard':'boolean','start':'integer','end':'integer'}
 SCORE_TYPES = {'style':'string','moves':'array'}
 MOVE_TYPES = {'move':'string','end':'number','hit':'number','lead':'string',
               'speed':'integer','name':'string','sound':'string','idea':'string'}
@@ -25,8 +25,8 @@ def prompt_punctuation(text):
     return text.translate(_PROMPT_PUNCT)
 
 
-def object_of(fields):
-    return dict(type='object',properties=fields,required=list(fields),additionalProperties=False)
+def object_of(fields, required):
+    return dict(type='object',properties=fields,required=list(required))
 
 
 def schema(auto, prompt):
@@ -37,28 +37,83 @@ def schema(auto, prompt):
     row['speed'].update(minimum=1,maximum=10)
     out.update({k:dict(type=t,description=prompt_punctuation(fields['score'][k]+(fields['no_audio'][k] if auto else '')))
                 for k,t in SCORE_TYPES.items()})
-    out['moves']['items'] = object_of(row)
-    return object_of(out)
+    out['moves']['items'] = object_of(row, ('move','end','hit'))
+    return object_of(out, (*SELECTION_TYPES,'moves') if auto else ('moves',))
 
 
 def move_code(no):
     return f'{no:03d}'
 
 
-def decode_model_score(answer, catalog):
-    """Check model-facing IDs against the snapshot, then convert to internal integers."""
+SCORE_FRAME = 1/30
+TIME_EPS = 1e-8
+DEFAULT_SPEED = 5
+DISPLAY_FIELDS = ('lead','name','sound','idea')
+
+
+def display_text(value, limit):
+    return ' '.join(value.split())[:limit] if isinstance(value,str) else ''
+
+
+def finite_seconds(value):
+    return type(value) in (int,float) and -math.inf < value < math.inf
+
+
+def normalized_speed(value):
+    if isinstance(value,str) and re.fullmatch(r'[0-9]{1,2}(?:\.0+)?',value.strip()):
+        value = int(value.strip().split('.')[0])
+    if type(value) in (int,float) and 1<=value<=10 and int(value)==value:
+        return int(value)
+    return None
+
+
+def decode_model_score(answer, catalog, *, manual=None, warnings=None):
+    """Normalize the model output before the existing playback safety checks."""
     if isinstance(answer,dict) and answer.get('heard') is False:
         raise ValueError('模型报告未听到原曲（heard=false），没有可用舞谱')
     if not isinstance(answer,dict) or not isinstance(answer.get('moves'),list):
         raise ValueError('没有返回符合约定的舞谱 JSON')
-    allowed = {move_code(c['no']):c['no'] for c in catalog}
-    rows = []
+    allowed = {c['no']:c for c in catalog}
+    style = display_text(answer.get('style'),100) or '未标注舞风'
+    result = {'style':style,'moves':[]}
+    if manual is not None:
+        target = manual[1]
+    else:
+        start,end = (answer.get(k) for k in ('start','end'))
+        target = end-start if type(start) is int and type(end) is int else None
+        result.update(heard=answer.get('heard'),start=start,end=end,duration=target)
+    rows = result['moves']; previous = 0.; frame_fixes = 0; default_speeds = 0
     for i,row in enumerate(answer['moves'],1):
         code = row.get('move') if isinstance(row,dict) else None
-        if not isinstance(code,str) or code not in allowed:
-            raise ValueError(f'第 {i} 句的 move 必须是本次已审目录中的原样编号字符串')
-        rows.append({**row,'move':allowed[code]})
-    return {**answer,'moves':rows}
+        if isinstance(code,str) and re.fullmatch(r'[0-9]{1,32}',code.strip()):
+            code = int(code.strip())
+        if type(code) is not int or code not in allowed:
+            raise ValueError(f'第 {i} 句不在本次已审动作池')
+        end,hit = row.get('end'),row.get('hit')
+        if (i==len(answer['moves']) and finite_seconds(end) and finite_seconds(target)
+                and end>previous and abs(end-target)<=SCORE_FRAME+TIME_EPS and end!=target):
+            end = target
+            frame_fixes += 1
+        if (finite_seconds(end) and finite_seconds(hit) and end>previous and not previous<=hit<=end):
+            clamp = max(previous,min(end,hit))
+            if abs(clamp-hit)<=SCORE_FRAME+TIME_EPS:
+                hit = clamp
+                frame_fixes += 1
+        speed = normalized_speed(row.get('speed'))
+        if speed is None:
+            speed = DEFAULT_SPEED
+            default_speeds += 1
+        display = {k:display_text(row.get(k),500) for k in DISPLAY_FIELDS}
+        display['name'] = display['name'] or display_text(allowed[code].get('title'),500) or f'动作 {move_code(code)}'
+        rows.append(dict(move=code,end=end,hit=hit,speed=speed,**display))
+        if finite_seconds(end):
+            previous = end
+    if warnings is not None:
+        if frame_fixes:
+            warnings.append(f'已对齐 {frame_fixes} 处一帧以内的时间偏差')
+        if default_speeds:
+            warnings.append(f'{default_speeds} 句未提供有效速度评分，blend 按默认速度 {DEFAULT_SPEED} 计算')
+    return result
 
 
 def description(text, arm):
@@ -127,7 +182,7 @@ def validate(answer, catalog, full_seconds, manual=None):
     auto = manual is None
     if auto and isinstance(answer,dict) and answer.get('heard') is False:
         raise ValueError('模型报告未听到原曲（heard=false），没有可用舞谱')
-    required = set(SCORE_TYPES) | (set(SELECTION_TYPES) if auto else set())
+    required = set(SCORE_TYPES) | (set(SELECTION_TYPES) | {'duration'} if auto else set())
     if not isinstance(answer,dict) or set(answer) != required:
         raise ValueError('没有返回符合约定的舞谱 JSON')
     if auto:
@@ -152,12 +207,12 @@ def validate(answer, catalog, full_seconds, manual=None):
         if type(row['speed']) is not int or not 1<=row['speed']<=10:
             raise ValueError(f'第 {i} 句的 speed 必须是 1–10 的整数')
         end,hit = row['end'],row['hit']
-        if (not all(type(x) in (int,float) and math.isfinite(x) for x in (end,hit)) or
+        if (not all(finite_seconds(x) for x in (end,hit)) or
             not previous+0.10-1e-8<=end<=duration or not previous<=hit<=end):
             raise ValueError(f'第 {i} 句的片内时间或重音无效')
         for k in ('lead','name','sound','idea'):
-            if not isinstance(row[k],str) or not row[k].strip() or '\n' in row[k] or '\r' in row[k] or len(row[k])>500:
-                raise ValueError(f'第 {i} 句的 {k} 必须是非空单行文本')
+            if not isinstance(row[k],str) or '\n' in row[k] or '\r' in row[k] or len(row[k])>500:
+                raise ValueError(f'第 {i} 句的 {k} 必须是单行文本')
         previous = end
     if previous != duration:
         raise ValueError('末句没有准确覆盖音乐片段')

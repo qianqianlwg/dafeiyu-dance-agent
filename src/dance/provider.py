@@ -10,6 +10,9 @@ from urllib.parse import quote, urlsplit
 
 
 SCORE_TOOL = 'submit_dance_score'
+UNUSABLE_FINISH = {'MAX_TOKENS','SAFETY','RECITATION','BLOCKLIST','PROHIBITED_CONTENT','SPII',
+                   'MALFORMED_FUNCTION_CALL','UNEXPECTED_TOOL_CALL','TOO_MANY_TOOL_CALLS',
+                   'IMAGE_SAFETY','IMAGE_PROHIBITED_CONTENT','IMAGE_RECITATION'}
 
 
 @dataclass(frozen=True)
@@ -214,20 +217,28 @@ class Gemini:
                     consume()
             check_deadline()
             consume(); mark('streamEnd')
-            if not finish and done:
-                raise ValueError('模型请求已结束，但没有返回完整舞谱')
-            if not finish:
-                raise UnknownOutcome('数据流未给出结束状态；不自动重试')
-            if version != self.model or finish != 'STOP':
-                raise ValueError(f'返回模型或结束状态不符合配置：{version} / {finish}')
+            calls = [p['functionCall'] for p in model_parts if 'functionCall' in p and not p.get('thought')]
+            complete_call = (len(calls)==1 and isinstance(calls[0],dict) and calls[0].get('name')==SCORE_TOOL
+                             and isinstance(calls[0].get('args'),dict))
+            audit['returnedModel'] = version
+            audit['modelVerification'] = 'missing' if version is None else ('matched' if version==self.model else 'different')
+            if audit['modelVerification'] == 'missing':
+                audit.setdefault('warnings',[]).append('网关未报告实际模型')
+            elif audit['modelVerification'] == 'different':
+                audit.setdefault('warnings',[]).append('网关报告的模型名与请求不同；不计为指定模型的已确认测试')
+            if finish in UNUSABLE_FINISH:
+                raise ValueError(f'模型输出被截断、拦截或工具调用异常：{finish}')
+            if not finish and not complete_call:
+                if done:
+                    raise ValueError('模型请求已结束，但没有返回完整舞谱')
+                raise UnknownOutcome('数据流未给出结束状态且没有完整工具调用；不自动重试')
+            if finish != 'STOP':
+                audit.setdefault('warnings',[]).append('网关未报告结束状态' if not finish else f'网关结束状态为 {finish}')
             if use_tool:
-                calls = [p['functionCall'] for p in model_parts if 'functionCall' in p and not p.get('thought')]
-                if len(calls)!=1 or not isinstance(calls[0],dict) or calls[0].get('name')!=SCORE_TOOL:
-                    raise ValueError('模型没有返回唯一的 submit_dance_score 工具调用')
+                if not complete_call:
+                    raise ValueError('模型没有返回唯一且参数完整的 submit_dance_score 工具调用')
                 call = calls[0]
-                args = call.get('args',{})
-                if not isinstance(args,dict):
-                    raise ValueError('舞谱工具调用参数不是 JSON 对象')
+                args = call['args']
                 if self.key in json.dumps(model_parts,ensure_ascii=False):
                     raise ValueError('模型返回包含配置凭据，不保存')
                 texts[:] = [json.dumps(args,ensure_ascii=False,separators=(',',':'))]

@@ -212,7 +212,7 @@ class DanceService:
                 raw = submission.args
                 dump(prefix.with_suffix('.answer.json'),raw)  # Keep the model's original string IDs.
                 try:
-                    response = decode_model_score(raw,catalog)
+                    response = decode_model_score(raw,catalog,manual=manual,warnings=audit.setdefault('warnings',[]))
                     dump(folder/'answer.json',response)  # Local tooling and historical answers use integers.
                     validate(response,catalog,full,manual)
                     resolve_tempo(response,catalog)

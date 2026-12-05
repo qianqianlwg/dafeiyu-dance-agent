@@ -34,14 +34,14 @@ prompt:
   # 本曲说明：只使用对应模式的一条。
   selection:
     auto: |-
-      附件是完整原曲（约 $full_seconds 秒）。听完整首歌，在同一次回答中选一个连续 30–60 秒的原曲区间，尽量覆盖中等情绪起势、推向高潮、回落或乐句收束；不要硬凑结构。填写 heard: true、原曲起止整秒 start、end 以及 duration = end - start。若没有听到可用原声，不要编造；返回 {"heard":false,"start":0,"end":0,"duration":0,"style":"","moves":[]}。顶层 start 和 end 是原曲时间；moves 从你选中的区间开头算作 0 秒。
+      附件是完整原曲（约 $full_seconds 秒）。听完整首歌，在同一次回答中选一个连续 30–60 秒的原曲区间，尽量覆盖中等情绪起势、推向高潮、回落或乐句收束；不要硬凑结构。填写 heard: true、原曲起止整秒 start、end，片长由本地计算。若没有听到可用原声，不要编造；返回 {"heard":false,"start":0,"end":0,"style":"","moves":[]}。顶层 start 和 end 是原曲时间；moves 从你选中的区间开头算作 0 秒。
     manual: '附件是指定音乐片段，长度 $seconds 秒，无需再选段。moves 从附件开头 0 秒计时。'
 
   output:
     instruction: |-
       仅调用一次 submit_dance_score 提交完整舞谱，不另写正文。工具参数是一个 JSON 对象，含舞风 style 和 moves$selection_fields。moves 逐句按时间直接输出，不要另外的听感列表或构想。每条仅有：$move_fields。
       如果收到该工具的 error，只修复指出的问题及受影响的相邻句，再用同一工具提交完整舞谱。原曲选段正确时保留，已合格内容尽量不动。
-    selection_fields: '，以及 heard/start/end/duration'
+    selection_fields: '，以及 heard/start/end'
     example: |-
       单句示例（只说明字段格式，不指定选招或时间；实际只选本次已审目录中的编号）：
       {"move":"010","end":2.20,"hit":0.48,"lead":"右脚","speed":3,"name":"侧向换重步","sound":"低频鼓点落下，随后留出半拍。","idea":"右侧沉身换重，收脚留出转向。"}
@@ -53,7 +53,6 @@ prompt:
       heard: '能从 MP3 听到可用原声则填 true；否则填 false，不编造选段或舞句。'
       start: '选段在完整原曲中的起始整秒；未听到原曲填 0。'
       end: '选段在完整原曲中的结束整秒，不是片内时间；未听到原曲填 0。'
-      duration: '选段长度（整秒）等于顶层 end - start；听到原声时为 30–60 秒，未听到原曲填 0。'
     score:
       style: '用简短名称概括编舞舞风。'
       moves: '按片内时间排序的舞句；最后一句 end 等于选段长度。'
