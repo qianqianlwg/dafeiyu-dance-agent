@@ -185,5 +185,12 @@ models:
         thinking_enabled: true
         effort: low
 
+      - name: gemini-3.8-flash
+        api_model: gemini-3.8-flash
+        description: 舞蹈编舞兜底模型
+        temperature: 0.25
+        thinking_enabled: true
+        effort: low
+
 default_model_provider: multi
 

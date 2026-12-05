@@ -14,7 +14,7 @@
  async function watch(id){
   try {
    const r=await json('/api/dance/status/'+encodeURIComponent(id));
-   status.textContent=(state[r.status]||r.status)+(r.error?'：'+r.error:'')+(r.requestAttempts?' · 模型请求进入发送阶段 '+r.requestAttempts+' 次':'');
+   status.textContent=(state[r.status]||r.status)+(r.error?'：'+r.error:'')+(r.requestAttempts?' · '+r.model+' · 第 '+r.requestAttempts+' 次（'+(r.attemptLabel||'编舞')+'）':'');
    if(r.status==='ready'){replay.href='/dance#'+encodeURIComponent(id);replay.hidden=false}
    if(!terminal.includes(r.status))setTimeout(()=>watch(id),1800);else button.disabled=!session.configured;
   } catch(err){status.textContent='读取结果失败：'+err.message+'。可在调度台查看记录，不会重发请求。';button.disabled=!session.configured}

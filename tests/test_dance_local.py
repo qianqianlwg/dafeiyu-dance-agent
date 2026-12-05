@@ -29,11 +29,13 @@ class DanceIntegration(unittest.TestCase):
                 thinking = 'LOW'
                 def __call__(self,parts,schema,audit,publish,save_text):
                     audio = out/'received.mp3'
-                    audio.write_bytes(base64.b64decode(parts[1]['inlineData']['data']))
+                    audio.write_bytes(base64.b64decode(parts[0]['inlineData']['data']))
                     auto = 'heard' in schema['required']
                     calls.append((auto,duration(audio)))
-                    assert parts[2]['inlineData']['mimeType']=='video/mp4'
-                    assert f'{clip["no"]:03d} 号' in parts[0]['text']
+                    assert parts[0]['inlineData']['mimeType']=='audio/mpeg'
+                    assert parts[1]['inlineData']['mimeType']=='video/mp4'
+                    assert parts[1]['videoMetadata']=={'fps':4}
+                    assert f'{clip["no"]:03d} 号' in parts[2]['text']
                     width = math.ceil(30/min(clip['seconds'],2.0))
                     end = 30/width
                     speed = [1,10]

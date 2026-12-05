@@ -3,7 +3,7 @@ import numpy as np
 
 from .rig import adapt, bottom, posfk, quatnorm, sample
 from .transitions import align_pelvis, blend_joints, check_cut, handles, safe_windows, standing_outro
-from .native_tempo import expand, retime_source_seconds
+from .native_tempo import resolve_tempo, retime_source_seconds
 from .storage import dump
 
 FPS = 30
@@ -11,12 +11,7 @@ FPS = 30
 
 def render(folder, answer, catalog, duration):
     by_no = {c['no']: c for c in catalog}
-    bank = {(c['id'], c['take']): c for c in catalog}
-    native = []
-    for i, move in enumerate(answer['moves']):
-        blend = 0 if not i else round(1 - .5*(move['speed']-1)/9, 2)
-        native.append([move['move'], move['end'], move['hit'], 0, move['lead'], blend, move['idea']])
-    resolved = expand({'moves': native}, catalog, bank, bounded=True)
+    resolved = resolve_tempo(answer, catalog)
     phrases = []
     start = 0.
     for row, m, retime in zip(resolved['moves'], answer['moves'], resolved['retimePlans']):

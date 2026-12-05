@@ -13,7 +13,8 @@ import av
 
 from .contract import make_prompt, schema, validate
 from .library import Library
-from .provider import UnknownOutcome, attachment
+from .provider import ConfigurationError, UnknownOutcome, attachment
+from .native_tempo import resolve_tempo
 from .references import grid
 from .storage import ASSETS, atomic, child, dump, ffmpeg, read, sha
 
@@ -63,10 +64,13 @@ class Job:
 
 
 class DanceService:
-    def __init__(self, provider, *, assets=ASSETS, policy='', grid_builder=grid, render_fn=None):
+    def __init__(self, provider, *, assets=ASSETS, policy='', grid_builder=grid, render_fn=None,
+                 retry_on_failure=False, fallback_provider=None):
         self.assets = Path(assets)
         self.library = Library(self.assets)
         self.provider, self.policy = provider, policy
+        self.retry_on_failure = retry_on_failure
+        self.fallback_provider = fallback_provider
         self.grid_builder, self.render_fn = grid_builder, render_fn
         self.executor = ThreadPoolExecutor(max_workers=1,thread_name_prefix='dance')
         self.lock = RLock()
@@ -140,7 +144,7 @@ class DanceService:
             folder = self.folder(job_id); folder.mkdir(parents=True)
             title = path.stem
             dump(folder/'record.json',dict(id=job_id,title=title,created=now(),model=self.provider.model,
-                thinkingLevel=self.provider.thinking,segmentMode='manual' if manual else 'model-full-track',
+                thinkingLevel=self.provider.thinking,requestedModel=self.provider.model,segmentMode='manual' if manual else 'model-full-track',
                 strategy='dance-one-call/1',origin='gemini',status='queued',
                 events=[dict(stage='queued',at=now())],card=card,approvedCount=len(catalog),requestAttempts=0,
                 sourceSeconds=full,start=start,duration=seconds))
@@ -172,21 +176,10 @@ class DanceService:
             atlas,pages = self.grid_builder(catalog,self.assets)
             prompt = make_prompt(catalog,card,pages,full_seconds=full,manual=manual,policy=self.policy)
             atomic(folder/'prompt.txt',prompt)
-            parts = [{'text':prompt},attachment(upload,'audio/mpeg'),attachment(atlas,'video/mp4')]
-            self.state(folder,'choreographing',requestAttempts=1)
-            audit = dict(submitted=now(),task='单次编舞',provider='ORCA',audioBytes=upload.stat().st_size,
-                         visualBytes=atlas.stat().st_size, audioInputMode='whole-track-base64' if manual is None else 'segment-base64')
-            receipt = folder/'choreography-request.json'
-            def publish():
-                dump(receipt,audit)
-            try:
-                response = self.provider(parts,schema(manual is None),audit,publish,lambda t:atomic(folder/'response.txt',t))
-            except Exception:
-                audit['error'] = True
-                raise
-            finally:
-                audit['ended'] = now(); publish()
-            dump(folder/'answer.json',response)
+            video = attachment(atlas,'video/mp4')
+            video['videoMetadata'] = {'fps':4}
+            parts = [attachment(upload,'audio/mpeg'),video,{'text':prompt}]
+            response = self._compose_score(folder, parts, catalog, full, manual, upload, atlas)
             self._bake(folder,path,catalog,response,full,manual)
         except UnknownOutcome as e:
             self.state(folder,'unknown',error=str(e))
@@ -195,6 +188,53 @@ class DanceService:
         finally:
             with self.lock:
                 self.pending.discard(folder.name)
+
+    def _compose_score(self, folder, parts, catalog, full, manual, upload, atlas):
+        attempts = [('单次编舞',self.provider)]
+        if self.retry_on_failure:
+            attempts.append(('同模型重试',self.provider))
+        if self.fallback_provider is not None:
+            attempts.append(('兜底编舞',self.fallback_provider))
+        response_schema = schema(manual is None)
+        input_audit = dict(audioBytes=upload.stat().st_size,visualBytes=atlas.stat().st_size,
+                           audioSha256=sha(upload),visualSha256=sha(atlas),
+                           audioInputMode='whole-track-base64' if manual is None else 'segment-base64',
+                           audioSeconds=duration(upload) if upload.suffix=='.mp3' else None,
+                           mediaPartOrder=[p.get('inlineData',{}).get('mimeType','text') for p in parts])
+        for count,(label,provider) in enumerate(attempts,1):
+            self.state(folder,'choreographing',requestAttempts=count,attemptLabel=label,
+                       model=provider.model,thinkingLevel=provider.thinking)
+            prefix = folder / 'receipts' / f'attempt-{count:02d}'
+            receipt = prefix.with_suffix('.json')
+            audit = dict(submitted=now(),task=label,provider='ORCA',attempt=count,requestedModel=provider.model,
+                         **input_audit)
+
+            def publish():
+                dump(receipt,audit)
+
+            def save_text(text):
+                atomic(prefix.with_suffix('.txt'),text)
+                atomic(folder/'response.txt',text)
+
+            try:
+                response = provider(parts,response_schema,audit,publish,save_text)
+                dump(prefix.with_suffix('.answer.json'),response)
+                dump(folder/'answer.json',response)
+                validate(response,catalog,full,manual)
+                resolve_tempo(response,catalog)
+                audit['outcome'] = 'accepted'
+                return response
+            except (UnknownOutcome,ConfigurationError) as e:
+                audit.update(error=True,outcome='unknown' if isinstance(e,UnknownOutcome) else 'configuration',errorDetail=str(e)[:300])
+                raise
+            except (ValueError,RuntimeError) as e:
+                audit.update(error=True,outcome='failed',errorDetail=str(e)[:300])
+                if count==len(attempts):
+                    raise
+            finally:
+                audit['ended'] = now()
+                publish()
+                dump(folder/'choreography-request.json',audit)
 
     def render_saved(self, job_id, answer=None):
         """Repair local playback using a saved or corrected response, without making any paid call."""

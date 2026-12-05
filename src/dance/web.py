@@ -188,16 +188,18 @@ def request_receipts(job_id: str):
         sources.append(('全曲选段',sel))
     attempts = sorted((folder/'receipts').glob('request-*.json'))
     sources.extend(('编舞',p) for p in attempts)
+    new_attempts = sorted((folder/'receipts').glob('attempt-??.json'))
+    sources.extend((None,p) for p in new_attempts)
     receipt = folder/'choreography-request.json'
-    if not attempts and receipt.is_file():
+    if not attempts and not new_attempts and receipt.is_file():
         sources.append(('单次编舞' if record.get('strategy')=='dance-one-call/1' else '编舞',receipt))
     requests=[]
     for i,(stage,path) in enumerate(sources,1):
         v=read(path)
-        requests.append(dict(stage=stage,attempt=i,model=v.get('returnedModel') or v.get('requestedModel') or record['model'],
+        requests.append(dict(stage=stage or v.get('task','编舞'),attempt=v.get('attempt',i),model=v.get('returnedModel') or v.get('requestedModel') or record['model'],
                              provider=v.get('provider'),thinkingLevel=(v.get('generationConfig') or {}).get('thinkingConfig',{}).get('thinkingLevel'),
                              usage=v.get('usageMetadata',{}),httpStatus=v.get('httpStatus'),finishReason=v.get('finishReason'),
-                             error=bool(v.get('error')),timing=v.get('timing',{}),submitted=v.get('submitted'),ended=v.get('ended')))
+                             error=bool(v.get('error')),outcome=v.get('outcome'),errorDetail=v.get('errorDetail'),timing=v.get('timing',{}),submitted=v.get('submitted'),ended=v.get('ended')))
     return {'requests':requests,'partial':False}
 
 

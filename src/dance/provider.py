@@ -2,6 +2,7 @@
 import base64
 import http.client
 import json
+import re
 import time
 from urllib.parse import quote, urlsplit
 
@@ -10,8 +11,26 @@ class UnknownOutcome(RuntimeError):
     pass
 
 
+class ConfigurationError(ValueError):
+    """Shared gateway credentials/configuration cannot be fixed by changing models."""
+
+
 def attachment(path, mime):
     return {'inlineData': {'mimeType': mime, 'data': base64.b64encode(path.read_bytes()).decode('ascii')}}
+
+
+def parse_body(text):
+    """Accept one JSON value, optionally wrapped by the gateway's Markdown fence."""
+    clean = text.strip()
+    fenced = re.fullmatch(r'```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```', clean, flags=re.I)
+    if fenced:
+        clean = fenced.group(1)
+    if not clean:
+        raise ValueError('模型已结束，但没有返回舞谱正文')
+    try:
+        return json.loads(clean)
+    except json.JSONDecodeError as exc:
+        raise ValueError('模型返回的正文不是有效舞谱 JSON') from exc
 
 
 class Gemini:
@@ -25,7 +44,7 @@ class Gemini:
 
     def __call__(self, parts, schema, audit, publish, save_text):
         if not self.key:
-            raise ValueError('未配置 ORCA_GEMINI_API_KEY；未发送请求')
+            raise ConfigurationError('未配置 ORCA_GEMINI_API_KEY；未发送请求')
         start = time.monotonic()
         marks = audit.setdefault('timing', {}).setdefault('atMs', {})
         def mark(name):
@@ -42,7 +61,7 @@ class Gemini:
                           ensure_ascii=False,separators=(',',':')).encode()
         audit['requestBytes'] = len(body); mark('jsonReady')
         connection = http.client.HTTPSConnection(self.endpoint.hostname,self.endpoint.port,timeout=self.timeout)
-        sent = False; texts = []; finish = None; version = None
+        sent = False; texts = []; finish = None; version = None; done = False
         try:
             mark('connectStart'); connection.connect(); mark('connected')
             # Once send starts a connection failure cannot establish whether the gateway accepted the request.
@@ -53,17 +72,20 @@ class Gemini:
             response = connection.getresponse(); audit['httpStatus'] = response.status; mark('headers')
             if response.status in {502,503,504}:
                 raise UnknownOutcome(f'HTTP {response.status}：已发送，结果未知，不自动重试')
+            if response.status == 401:
+                raise ConfigurationError('Gemini 网关拒绝凭据（HTTP 401）')
             if response.status != 200:
-                raise ValueError(f'Gemini 网关返回 HTTP {response.status}；未重试')
+                raise ValueError(f'Gemini 网关返回 HTTP {response.status}')
             if 'text/event-stream' not in response.getheader('Content-Type','').lower():
                 raise UnknownOutcome('网关未返回 SSE；结果未知，不自动重试')
             batch = []
             def consume():
-                nonlocal version,finish
+                nonlocal version,finish,done
                 if not batch:
                     return
                 raw = b'\n'.join(batch); batch.clear()
                 if raw.strip() == b'[DONE]':
+                    done = True
                     return
                 event = json.loads(raw); mark('firstData')
                 version = event.get('modelVersion') or version
@@ -85,6 +107,8 @@ class Gemini:
                 elif not line.strip():
                     consume()
             consume(); mark('streamEnd')
+            if not finish and done:
+                raise ValueError('模型请求已结束，但没有返回完整舞谱')
             if not finish:
                 raise UnknownOutcome('数据流未给出结束状态；不自动重试')
             if version != self.model or finish != 'STOP':
@@ -92,7 +116,7 @@ class Gemini:
             text = ''.join(texts)
             if self.key in text:
                 raise ValueError('返回正文包含配置凭据，不保存')
-            value = json.loads(text); mark('parsed')
+            value = parse_body(text); mark('parsed')
             return value
         except (OSError, http.client.HTTPException) as exc:
             if sent:

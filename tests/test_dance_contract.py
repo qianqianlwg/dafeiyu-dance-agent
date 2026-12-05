@@ -37,6 +37,16 @@ class ProviderTests(TestCase):
             {'candidates':[{'finishReason':'STOP','content':{'parts':[{'text':'true}'}]}}],
              'usageMetadata':{'promptTokenCount':10,'cachedContentTokenCount':5,'candidatesTokenCount':3}}])
 
+    def test_orca_json_fence_with_false_heard_is_not_success(self):
+        from src.dance.provider import parse_body
+        from src.dance.contract import validate
+
+        result=parse_body('```json\n{"heard": false, "moves": []}\n```')
+        with self.assertRaisesRegex(ValueError,'heard=false'):
+            validate(result,[],100)
+        with self.assertRaisesRegex(ValueError,'没有返回舞谱正文'):
+            parse_body(' ')
+
     def test_gateway_timeout_does_not_retry(self):
         self.run_fake([],504)
 
@@ -59,3 +69,70 @@ class LibraryTests(TestCase):
             self.assertTrue(snap[0]['enabled'])
             self.assertEqual(lib.change(5,None),{'no':5,'reviewed':False,'enabled':False})
             self.assertEqual(lib.approved(),[])
+
+
+class FallbackTests(TestCase):
+    def scenario(self, primary, flash=None):
+        from src.dance.service import DanceService
+        from src.dance.storage import read
+        from src.dance.provider import ConfigurationError
+        from pathlib import Path
+
+        valid={'heard':True,'start':2,'end':32,'duration':30,'style':'Hip-hop',
+               'moves':[dict(move=5,end=(i+1)*2,hit=i*2+1,speed=5,name='交叉步',lead='脚步',
+                             sound='鼓点',idea='换重接下句') for i in range(15)]}
+        calls=[]
+        refs=[]
+        class Fake:
+            thinking='LOW'
+            def __init__(self,name,items):
+                self.model=name
+                self.responses=iter(items)
+            def __call__(self,parts,schema,audit,publish,save_text):
+                calls.append(self.model); refs.append((id(parts),id(schema)))
+                audit['usageMetadata']={'promptTokenCount':16}
+                audit['httpStatus']=200
+                value=next(self.responses)
+                if isinstance(value,Exception):
+                    raise value
+                save_text('saved'); return valid if value=='valid' else value
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp); fixture=path/'media'; fixture.write_bytes(b'track')
+            dump(path/'record.json',{'events':[]})
+            svc=DanceService(Fake('neon',primary),retry_on_failure=True,
+                             fallback_provider=Fake('flash',flash) if flash else None)
+            try:
+                result=svc._compose_score(path,[{'text':'fixture'}],
+                    [{'no':5,'id':'x','take':'v','frames':61}],100,None,fixture,fixture)
+            except (UnknownOutcome,ConfigurationError,ValueError,RuntimeError) as e:
+                result=e
+            finally:
+                svc.executor.shutdown()
+            receipts=[read(p) for p in sorted((path/'receipts').glob('attempt-??.json'))]
+            self.assertEqual(len(set(refs)),1)
+            self.assertEqual(read(path/'record.json')['requestAttempts'],len(calls))
+            self.assertEqual(read(path/'record.json')['model'],calls[-1])
+            return result,calls,receipts
+
+    def test_first_neon_success_never_calls_fallback(self):
+        result,calls,receipts=self.scenario(['valid'],['valid'])
+        self.assertEqual(calls,['neon']); self.assertEqual(receipts[0]['outcome'],'accepted')
+        self.assertEqual(result['start'],2)
+
+    def test_neon_retries_once_then_stops_on_success(self):
+        _,calls,receipts=self.scenario([ValueError('空舞谱'),'valid'],['valid'])
+        self.assertEqual(calls,['neon','neon']); self.assertEqual([r['outcome'] for r in receipts],['failed','accepted'])
+
+    def test_neon_invalid_response_and_http_error_fall_back_only_once(self):
+        _,calls,receipts=self.scenario([{'moves':[]},ValueError('HTTP 400')],['valid'])
+        self.assertEqual(calls,['neon','neon','flash']); self.assertEqual([r['outcome'] for r in receipts],['failed','failed','accepted'])
+        self.assertEqual([r['usageMetadata']['promptTokenCount'] for r in receipts],[16,16,16])
+        error,calls,receipts=self.scenario([ValueError('a'),ValueError('b')],[ValueError('c')])
+        self.assertIsInstance(error,ValueError)
+        self.assertEqual(calls,['neon','neon','flash']); self.assertEqual(receipts[-1]['outcome'],'failed')
+
+    def test_unknown_and_authentication_errors_stop(self):
+        from src.dance.provider import ConfigurationError
+        for err in (UnknownOutcome('发送后断开'),ConfigurationError('网关未授权')):
+            result,calls,receipts=self.scenario([err,'valid'],['valid'])
+            self.assertIs(result,err); self.assertEqual(calls,['neon']); self.assertTrue(receipts[0]['error'])

@@ -10,13 +10,18 @@ from src.dance.service import DanceService
 class DanceAgent(BaseAgent):
     @classmethod
     def from_config(cls, config, provider):
-        entry = next((m for m in provider.available_models if m.name==config.model.model_name),None)
-        if provider.provider!='gemini_native' or entry is None:
-            raise ValueError('舞蹈 Agent 需要在 models.yaml 注册原生 Gemini 模型')
+        def build(model_name):
+            entry = next((m for m in provider.available_models if m.name==model_name),None)
+            if provider.provider!='gemini_native' or entry is None:
+                raise ValueError('舞蹈 Agent 需要在 models.yaml 注册原生 Gemini 模型')
+            return Gemini(os.getenv(provider.base_url_env) or 'https://orca.newrank.cn/api/v1beta',
+                          entry.api_model,entry.effort.upper(),os.getenv(provider.api_key_env),config.model.temperature)
+
+        primary = build(config.model.model_name)
+        fallback = build(config.model.fallback_model_name) if config.model.fallback_model_name else None
         agent = cls(config=config,llm=None,tools=[])
-        gemini = Gemini(os.getenv(provider.base_url_env) or 'https://orca.newrank.cn/api/v1beta',
-                        entry.api_model,entry.effort.upper(),os.getenv(provider.api_key_env),config.model.temperature)
-        agent.dance = DanceService(gemini,policy=config.system_prompt)
+        agent.dance = DanceService(primary, policy=config.system_prompt, retry_on_failure=config.model.retry_on_failure,
+                                   fallback_provider=fallback)
         return agent
 
     def build_graph(self):

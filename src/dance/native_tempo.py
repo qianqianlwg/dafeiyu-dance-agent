@@ -116,3 +116,13 @@ def expand(score,cat,bank,*,bounded=False,anchors=None,preview_uniform=()):
     result={**score,'moves':moves}
     if bounded:result['retimePlans']=plans
     return result
+
+
+def resolve_tempo(answer, catalog):
+    """Validate the authored time spans before a score can be accepted."""
+    bank = {(c['id'], c['take']): c for c in catalog}
+    native = []
+    for i, move in enumerate(answer['moves']):
+        blend = 0 if not i else round(1 - .5*(move['speed']-1)/9, 2)
+        native.append([move['move'], move['end'], move['hit'], 0, move['lead'], blend, move['idea']])
+    return expand({'moves': native}, catalog, bank, bounded=True)

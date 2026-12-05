@@ -53,7 +53,7 @@ def make_prompt(catalog, arm, pages, *, full_seconds, manual=None, policy=''):
             desc = description(c['descriptions'].get(arm,''),arm)
             rows.append(f"{c['no']:03d} 号。动作快慢：{c['speedScore']}/10。动作时长：{seconds:.2f} 秒。"+(f'\n{desc}' if desc else ''))
     page_info = '；'.join(f"{p['start']/15:.2f}–{p['end']/15:.2f}s [{','.join(map(str,p['ids']))}]" for p in pages)
-    return f'''你是单人舞编舞。{clock}
+    return f'''你是单人舞编舞。第一个附件是唯一需要听的 MP3 音乐；第二个附件是无声的动作图鉴，只用于看动作。不要把图鉴无声当成原曲无声。{clock}
 
 {policy}
 每句先听当前音乐状态，再判断动作原速、重音密度和幅度，最后核对前后实际切点的支撑脚、重心、方向和收势。高潮仍在时别突然降能量，听到减弱、留白或收尾时主动收小动作；不要做等长动作拼盘。优先全身、清楚的步伐和换重，不靠细小手势。只有在都满足音乐、时长和衔接的候选间随机选，不按列表位置默认选；有意呼应的动作可复用。
@@ -67,6 +67,8 @@ def make_prompt(catalog, arm, pages, *, full_seconds, manual=None, policy=''):
 
 def validate(answer, catalog, full_seconds, manual=None):
     auto = manual is None
+    if auto and isinstance(answer,dict) and answer.get('heard') is False:
+        raise ValueError('模型报告未听到原曲（heard=false），没有可用舞谱')
     if not isinstance(answer,dict) or set(answer) != set(schema(auto)['required']):
         raise ValueError('没有返回符合约定的舞谱 JSON')
     if auto:

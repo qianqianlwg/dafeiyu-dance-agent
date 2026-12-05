@@ -63,6 +63,8 @@ class AgentModelConfig:
     provider: str = ""                           # 引用 models.yaml 中的提供商 key
     model_name: str = ""                         # 具体模型名
     temperature: float = 0
+    fallback_model_name: str = ""
+    retry_on_failure: bool = False
 
 
 @dataclass
@@ -216,6 +218,8 @@ class ConfigLoader:
                 provider=model_section.get("provider", self._default_provider),
                 model_name=model_section.get("model_name", ""),
                 temperature=model_section.get("temperature", 0),
+                fallback_model_name=model_section.get("fallback_model_name", ""),
+                retry_on_failure=model_section.get("retry_on_failure") is True,
             ),
             system_prompt=prompt_section.get("system", ""),
             strategy=AgentStrategyConfig(

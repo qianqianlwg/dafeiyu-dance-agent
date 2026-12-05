@@ -6,6 +6,6 @@
 <fieldset><legend>音乐范围</legend><label><input type="radio" name="mode" value="auto" checked>听完整原曲，自选连续 30–60 秒</label><label><input type="radio" name="mode" value="manual">指定片段</label>
 <div id="manual" hidden><label>原曲开始秒 <input type="number" id="start" value="0" min="0" step="1"></label><label>片长（秒） <input type="number" id="seconds" value="45" min="30" max="60" step="1"></label></div></fieldset>
 <label for="card">动作卡</label><select id="card"><option value="v1">V1 · 简卡版</option><option value="choreo">编舞版</option></select>
-<p>只使用提交时已审核且开启的全身动作。模型一次返回选段与舞谱；不自动重试、不制成 MP4。</p>
+<p>只使用提交时已审核且开启的全身动作。每次模型请求一次返回选段与舞谱。Neon 明确失败时重试一次，再失败由 3.8 Flash 兜底；结果未知时停止。不制成 MP4。</p>
 <button class="gold" id="send" type="submit" disabled>开始调度</button></form>
 <p id="result" role="status"></p><a id="replay" hidden>打开舞台回放 →</a></section></main><script src="compose.js"></script></body></html>
