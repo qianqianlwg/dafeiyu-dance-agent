@@ -12,8 +12,8 @@ class UnknownOutcome(RuntimeError):
     pass
 
 
-class StreamOpenTimeout(UnknownOutcome):
-    """A sent request gave no SSE data before the deadline; the caller may retry."""
+class FirstVisibleTimeout(UnknownOutcome):
+    """A sent request gave no visible text before the deadline; the caller may retry."""
 
 
 class ConfigurationError(ValueError):
@@ -67,21 +67,21 @@ def parse_body(text):
 
 
 class Gemini:
-    def __init__(self, endpoint, model, thinking, key, temperature=.25, timeout=480, stream_open_timeout=45):
+    def __init__(self, endpoint, model, thinking, key, temperature=.25, timeout=480, first_visible_timeout=60):
         self.endpoint = urlsplit(endpoint)
         if (self.endpoint.scheme != 'https' or not self.endpoint.hostname or self.endpoint.username is not None
                 or self.endpoint.password is not None or self.endpoint.query or self.endpoint.fragment):
             raise ValueError('Gemini 网关需为 HTTPS API 根路径')
         self.model, self.thinking, self.key = model, thinking, key
         self.temperature, self.timeout = temperature, timeout
-        self.stream_open_timeout = stream_open_timeout
+        self.first_visible_timeout = first_visible_timeout
 
     def __call__(self, parts, schema, audit, publish, save_text):
         if not self.key:
             raise ConfigurationError('未配置 ORCA_GEMINI_API_KEY；未发送请求')
         start = time.monotonic()
         timing = audit.setdefault('timing', {})
-        timing['streamOpenTimeoutMs'] = self.stream_open_timeout * 1000
+        timing['firstVisibleTimeoutMs'] = self.first_visible_timeout * 1000
         marks = timing.setdefault('atMs', {})
         def mark(name, at=None):
             if name not in marks:
@@ -102,8 +102,8 @@ class Gemini:
 
         def check_deadline(at=None):
             if deadline is not None and (time.monotonic() if at is None else at) >= deadline:
-                mark('streamOpenTimeout')
-                raise StreamOpenTimeout(f'请求发完 {self.stream_open_timeout:g} 秒未收到有效 SSE 数据；已断开本地连接，上游结果未知')
+                mark('firstVisibleTimeout')
+                raise FirstVisibleTimeout(f'请求发完 {self.first_visible_timeout:g} 秒未收到首段可见正文；已断开本地连接，上游结果未知')
 
         def before_read(sock):
             if deadline is not None:
@@ -123,7 +123,7 @@ class Gemini:
             connection.request('POST', path, body=body, headers={'Content-Type':'application/json',
                                'Accept':'text/event-stream','x-goog-api-key':self.key,'Authorization':'Bearer '+self.key})
             body_sent = time.monotonic()
-            deadline = body_sent + self.stream_open_timeout
+            deadline = body_sent + self.first_visible_timeout
             sock = connection.sock
             mark('bodySent',body_sent)
             response = connection.getresponse()
@@ -153,12 +153,9 @@ class Gemini:
                     raise ValueError('Gemini SSE 数据不是 JSON 对象')
                 if not event:
                     return
-                if deadline is not None:
-                    received = time.monotonic()
-                    check_deadline(received)
-                    deadline = None
-                    sock.settimeout(self.timeout)
-                    mark('firstData',received)
+                received = time.monotonic()
+                check_deadline(received)
+                mark('firstData',received)
                 version = event.get('modelVersion') or version
                 audit['returnedModel'] = version
                 if 'usageMetadata' in event:
@@ -169,8 +166,14 @@ class Gemini:
                     audit['finishReason'] = finish
                     for part in c.get('content',{}).get('parts',[]):
                         if not part.get('thought') and part.get('text'):
-                            texts.append(part['text']); mark('firstVisible')
-                            marks['lastVisible'] = round((time.monotonic()-start)*1000,3)
+                            text = part['text']
+                            texts.append(text)
+                            if text.strip() and deadline is not None:
+                                deadline = None
+                                sock.settimeout(self.timeout)
+                                mark('firstVisible',received)
+                            if 'firstVisible' in marks:
+                                marks['lastVisible'] = round((received-start)*1000,3)
             while line := response.readline(16*1024*1024):
                 check_deadline()
                 mark('firstStreamLine')

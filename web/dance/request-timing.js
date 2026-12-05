@@ -1,5 +1,5 @@
 const RequestTiming = (() => {
- const phases=[['准备并序列化','attachmentsReady','jsonReady'],['建立连接','connectStart','connected'],['写入请求','connected','bodySent'],['等待响应头','bodySent','headers'],['等待开流（从请求发完）','bodySent','firstData'],['开流后等待可见正文','firstData','firstVisible'],['未开流超时（从请求发完）','bodySent','streamOpenTimeout'],['接收剩余正文','firstVisible','lastVisible'],['流结束与解析','lastVisible','parsed']];
+ const phases=[['准备并序列化','attachmentsReady','jsonReady'],['建立连接','connectStart','connected'],['写入请求','connected','bodySent'],['等待响应头','bodySent','headers'],['等待开流（从请求发完）','bodySent','firstData'],['开流后等待可见正文','firstData','firstVisible'],['历史未开流超时（从请求发完）','bodySent','streamOpenTimeout'],['首段可见正文超时（从请求发完）','bodySent','firstVisibleTimeout'],['接收剩余正文','firstVisible','lastVisible'],['流结束与解析','lastVisible','parsed']];
  const box=document.getElementById('requestClock');let seq=0;
  const node=(tag,text)=>Object.assign(document.createElement(tag),{textContent:text});
  const sec=ms=>(ms/1000).toFixed(3)+' 秒';
