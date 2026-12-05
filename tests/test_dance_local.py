@@ -97,6 +97,17 @@ class DanceIntegration(unittest.TestCase):
         self.assertEqual(len({task_a,task_b,task_c}),3)
         svc.executor.shutdown()
 
+    def test_auto_segmentation_uses_lyrics_and_arrangement_without_a_new_output(self):
+        from src.dance.contract import schema
+        shared,auto = prompt_blocks([], 'v1',full_seconds=180,prompt=self.prompt)
+        _,manual = prompt_blocks([], 'v1',full_seconds=180,prompt=self.prompt,manual=(12,30))
+        self.assertIn('用歌词换段',auto)
+        self.assertIn('按这一遍实际听到的编曲判断',auto)
+        self.assertIn('不要切进半句人声',auto)
+        self.assertIn('即使歌词还在重复副歌',shared)
+        self.assertNotIn('用歌词换段',manual)
+        self.assertEqual(set(schema(True,self.prompt)['properties']),{'heard','start','end','style','moves'})
+
     def test_snapshot_policy_and_rejected_motion(self):
         svc=DanceService(None,prompt=self.prompt)
         approved=svc.library.approved()
