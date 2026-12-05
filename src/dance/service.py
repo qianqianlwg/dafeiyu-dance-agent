@@ -62,10 +62,10 @@ class Job:
 
 
 class DanceService:
-    def __init__(self, provider, *, assets=ASSETS, policy='', render_fn=None, fallback_providers=()):
+    def __init__(self, provider, *, prompt, assets=ASSETS, render_fn=None, fallback_providers=()):
         self.assets = Path(assets)
         self.library = Library(self.assets)
-        self.provider, self.policy = provider, policy
+        self.provider, self.prompt = provider, prompt
         self.fallback_providers = tuple(fallback_providers)
         self.render_fn = render_fn
         self.executor = ThreadPoolExecutor(max_workers=1,thread_name_prefix='dance')
@@ -169,7 +169,7 @@ class DanceService:
                 raise ValueError('原曲或动作素材在排队后被替换，未提交请求')
             upload = folder/'model-audio.mp3'
             encode(self.assets,path,upload,manual=manual,full_seconds=full)
-            shared, task = prompt_blocks(catalog,card,full_seconds=full,manual=manual,policy=self.policy)
+            shared, task = prompt_blocks(catalog,card,full_seconds=full,manual=manual,prompt=self.prompt)
             atomic(folder/'prompt.txt',shared+'\n\n'+task)
             parts = [{'text':shared},{'text':task},attachment(upload,'audio/mpeg')]
             response = self._compose_score(folder, parts, catalog, full, manual, upload)
@@ -185,7 +185,7 @@ class DanceService:
     def _compose_score(self, folder, parts, catalog, full, manual, upload):
         attempts = [('单次编舞',self.provider)]
         attempts.extend((f'第 {i} 次兜底',provider) for i,provider in enumerate(self.fallback_providers,1))
-        response_schema = schema(manual is None)
+        response_schema = schema(manual is None,self.prompt)
         input_audit = dict(audioBytes=upload.stat().st_size,audioSha256=sha(upload),
                            audioInputMode='whole-track-base64' if manual is None else 'segment-base64',
                            audioSeconds=duration(upload) if upload.suffix=='.mp3' else None,

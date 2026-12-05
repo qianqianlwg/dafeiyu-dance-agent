@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 import time
 import unittest
 
+from src.config.loader import ConfigLoader
 from src.dance.contract import make_prompt, prompt_blocks, validate
 from src.dance.service import DanceService, duration
 from src.dance.storage import ASSETS, read
@@ -13,10 +14,13 @@ from src.dance.storage import ASSETS, read
 
 @unittest.skipUnless((ASSETS/'motions/catalog.json').is_file(), 'import dance assets first')
 class DanceIntegration(unittest.TestCase):
+    def setUp(self):
+        self.prompt = ConfigLoader().get_agent('dance').prompt_config
+
     def test_whole_audio_single_call_real_replay_and_manual_single_call(self):
         with TemporaryDirectory() as tmp:
             # Real imported source/audio/rig, isolated output. No source review changes.
-            svc = DanceService(None)
+            svc = DanceService(None,prompt=self.prompt)
             out = Path(tmp)
             svc.folder = lambda id: out / id
             moves = svc.library.approved()
@@ -75,12 +79,12 @@ class DanceIntegration(unittest.TestCase):
             svc.executor.shutdown()
 
     def test_shared_text_prefix_does_not_depend_on_song_or_segment(self):
-        svc = DanceService(None)
+        svc = DanceService(None,prompt=self.prompt)
         pool = svc.library.approved()[:2]
-        shared_a, task_a = prompt_blocks(pool,'v1',full_seconds=211.2)
-        shared_b, task_b = prompt_blocks(pool,'v1',full_seconds=189)
-        shared_c, task_c = prompt_blocks(pool,'v1',full_seconds=189,manual=(50,30))
-        changed, _ = prompt_blocks(pool[:1],'v1',full_seconds=211.2)
+        shared_a, task_a = prompt_blocks(pool,'v1',full_seconds=211.2,prompt=self.prompt)
+        shared_b, task_b = prompt_blocks(pool,'v1',full_seconds=189,prompt=self.prompt)
+        shared_c, task_c = prompt_blocks(pool,'v1',full_seconds=189,prompt=self.prompt,manual=(50,30))
+        changed, _ = prompt_blocks(pool[:1],'v1',full_seconds=211.2,prompt=self.prompt)
         self.assertEqual(shared_a,shared_b)
         self.assertEqual(shared_a,shared_c)
         self.assertNotEqual(shared_a,changed)
@@ -88,10 +92,10 @@ class DanceIntegration(unittest.TestCase):
         svc.executor.shutdown()
 
     def test_snapshot_policy_and_rejected_motion(self):
-        svc=DanceService(None)
+        svc=DanceService(None,prompt=self.prompt)
         approved=svc.library.approved()
         rejected=next(c for c in svc.library.inventory() if not c['enabled'])
-        body=make_prompt(approved,'v1',full_seconds=100)
+        body=make_prompt(approved,'v1',full_seconds=100,prompt=self.prompt)
         self.assertNotIn(f'{rejected["no"]:03d} 号。',body)
         self.assertNotIn('offset',body)
         self.assertNotIn('骨架实测',body)

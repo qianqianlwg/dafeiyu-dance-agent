@@ -20,7 +20,7 @@ class DanceAgent(BaseAgent):
         primary = build(config.model.model_name)
         fallbacks = [build(name) for name in config.model.fallback_model_names]
         agent = cls(config=config,llm=None,tools=[])
-        agent.dance = DanceService(primary, policy=config.system_prompt, fallback_providers=fallbacks)
+        agent.dance = DanceService(primary, prompt=config.prompt_config, fallback_providers=fallbacks)
         return agent
 
     def build_graph(self):

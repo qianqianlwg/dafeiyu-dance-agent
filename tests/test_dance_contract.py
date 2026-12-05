@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from pathlib import Path
 from unittest import TestCase, mock
 
+from src.config.loader import ConfigLoader
 from src.dance.provider import Gemini, StreamOpenTimeout, UnknownOutcome
 from src.dance.library import Library
 from src.dance.storage import dump
@@ -128,15 +129,27 @@ class ProviderTests(TestCase):
 
 
 class ScoreContractTests(TestCase):
+    def test_yaml_field_text_updates_prompt_and_schema_together(self):
+        from src.dance.contract import prompt_blocks, schema
+        prompt = ConfigLoader().get_agent('dance').prompt_config
+        prompt['fields']['move']['sound'] = '测试：只描述当前音乐重音。'
+        shared, task = prompt_blocks([], 'v1', full_seconds=169.35, prompt=prompt)
+        self.assertIn(prompt['system'],shared)
+        self.assertIn('约 169.35 秒',task)
+        self.assertIn('sound（测试：只描述当前音乐重音。）',task)
+        sound = schema(True,prompt)['properties']['moves']['items']['properties']['sound']
+        self.assertEqual(sound,{'type':'string','description':'测试：只描述当前音乐重音。'})
+
     def test_model_contract_describes_clocks_and_accepts_model_facing_ids_only(self):
         from src.dance.contract import decode_model_score, schema
-        spec=schema(True)
+        prompt=ConfigLoader().get_agent('dance').prompt_config
+        spec=schema(True,prompt)
         self.assertIn('原曲',spec['properties']['end']['description'])
         fields=spec['properties']['moves']['items']['properties']
         self.assertEqual(fields['move']['type'],'string')
         self.assertIn('选段内',fields['end']['description'])
         self.assertEqual((fields['speed']['minimum'],fields['speed']['maximum']),(1,10))
-        self.assertNotIn('heard',schema(False)['properties'])
+        self.assertNotIn('heard',schema(False,prompt)['properties'])
         original={'moves':[{'move':'010'},{'move':'1234'}]}
         catalog=[{'no':10},{'no':1234}]
         self.assertEqual([m['move'] for m in decode_model_score(original,catalog)['moves']],[10,1234])
@@ -192,7 +205,8 @@ class FallbackTests(TestCase):
         with TemporaryDirectory() as tmp:
             path=Path(tmp); fixture=path/'media'; fixture.write_bytes(b'track')
             dump(path/'record.json',{'events':[]})
-            svc=DanceService(Fake('carbon',primary),fallback_providers=(Fake('neon',neon),Fake('flash',flash)))
+            svc=DanceService(Fake('carbon',primary),prompt=ConfigLoader().get_agent('dance').prompt_config,
+                             fallback_providers=(Fake('neon',neon),Fake('flash',flash)))
             try:
                 result=svc._compose_score(path,[{'text':'fixture'}],
                     [{'no':5,'id':'x','take':'v','frames':61}],100,None,fixture)

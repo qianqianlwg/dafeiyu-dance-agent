@@ -97,6 +97,7 @@ class AgentConfig:
 
     # 提示词（支持 {tool_descriptions} 占位符）
     system_prompt: str = ""
+    prompt_config: dict = field(default_factory=dict)
 
     # 策略
     strategy: AgentStrategyConfig = field(default_factory=AgentStrategyConfig)
@@ -224,6 +225,7 @@ class ConfigLoader:
                 fallback_model_names=fallbacks,
             ),
             system_prompt=prompt_section.get("system", ""),
+            prompt_config=prompt_section,
             strategy=AgentStrategyConfig(
                 max_steps=strategy_section.get("max_steps", 10),
                 enable_verbose=strategy_section.get("enable_verbose", False),
