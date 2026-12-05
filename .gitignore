@@ -19,3 +19,7 @@ wheels/
 
 # OS
 .DS_Store
+
+# Dance: local licensed media and generated takes
+.venv-dance/
+/assets/
