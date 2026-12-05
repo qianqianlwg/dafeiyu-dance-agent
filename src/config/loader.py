@@ -63,8 +63,7 @@ class AgentModelConfig:
     provider: str = ""                           # 引用 models.yaml 中的提供商 key
     model_name: str = ""                         # 具体模型名
     temperature: float = 0
-    fallback_model_name: str = ""
-    retry_on_failure: bool = False
+    fallback_model_names: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -210,6 +209,10 @@ class ConfigLoader:
                         description=sa.get("description", ""),
                     ))
 
+        fallbacks = model_section.get("fallback_model_names", [])
+        if not isinstance(fallbacks, list) or any(not isinstance(name, str) or not name.strip() for name in fallbacks):
+            raise ValueError('fallback_model_names 必须是按优先级排列的模型名称列表')
+
         return AgentConfig(
             name=agent_section.get("name", ""),
             description=agent_section.get("description", ""),
@@ -218,8 +221,7 @@ class ConfigLoader:
                 provider=model_section.get("provider", self._default_provider),
                 model_name=model_section.get("model_name", ""),
                 temperature=model_section.get("temperature", 0),
-                fallback_model_name=model_section.get("fallback_model_name", ""),
-                retry_on_failure=model_section.get("retry_on_failure") is True,
+                fallback_model_names=fallbacks,
             ),
             system_prompt=prompt_section.get("system", ""),
             strategy=AgentStrategyConfig(

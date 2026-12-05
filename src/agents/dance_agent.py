@@ -18,10 +18,9 @@ class DanceAgent(BaseAgent):
                           entry.api_model,entry.effort.upper(),os.getenv(provider.api_key_env),config.model.temperature)
 
         primary = build(config.model.model_name)
-        fallback = build(config.model.fallback_model_name) if config.model.fallback_model_name else None
+        fallbacks = [build(name) for name in config.model.fallback_model_names]
         agent = cls(config=config,llm=None,tools=[])
-        agent.dance = DanceService(primary, policy=config.system_prompt, retry_on_failure=config.model.retry_on_failure,
-                                   fallback_provider=fallback)
+        agent.dance = DanceService(primary, policy=config.system_prompt, fallback_providers=fallbacks)
         return agent
 
     def build_graph(self):

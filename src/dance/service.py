@@ -63,13 +63,11 @@ class Job:
 
 
 class DanceService:
-    def __init__(self, provider, *, assets=ASSETS, policy='', render_fn=None,
-                 retry_on_failure=False, fallback_provider=None):
+    def __init__(self, provider, *, assets=ASSETS, policy='', render_fn=None, fallback_providers=()):
         self.assets = Path(assets)
         self.library = Library(self.assets)
         self.provider, self.policy = provider, policy
-        self.retry_on_failure = retry_on_failure
-        self.fallback_provider = fallback_provider
+        self.fallback_providers = tuple(fallback_providers)
         self.render_fn = render_fn
         self.executor = ThreadPoolExecutor(max_workers=1,thread_name_prefix='dance')
         self.lock = RLock()
@@ -187,10 +185,7 @@ class DanceService:
 
     def _compose_score(self, folder, parts, catalog, full, manual, upload):
         attempts = [('单次编舞',self.provider)]
-        if self.retry_on_failure:
-            attempts.append(('同模型重试',self.provider))
-        if self.fallback_provider is not None:
-            attempts.append(('兜底编舞',self.fallback_provider))
+        attempts.extend((f'第 {i} 次兜底',provider) for i,provider in enumerate(self.fallback_providers,1))
         response_schema = schema(manual is None)
         input_audit = dict(audioBytes=upload.stat().st_size,audioSha256=sha(upload),
                            audioInputMode='whole-track-base64' if manual is None else 'segment-base64',

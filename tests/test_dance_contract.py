@@ -165,7 +165,7 @@ class LibraryTests(TestCase):
 
 
 class FallbackTests(TestCase):
-    def scenario(self, primary, flash=None):
+    def scenario(self, primary, neon, flash):
         from src.dance.service import DanceService
         from src.dance.storage import read
         from src.dance.provider import ConfigurationError
@@ -192,8 +192,7 @@ class FallbackTests(TestCase):
         with TemporaryDirectory() as tmp:
             path=Path(tmp); fixture=path/'media'; fixture.write_bytes(b'track')
             dump(path/'record.json',{'events':[]})
-            svc=DanceService(Fake('neon',primary),retry_on_failure=True,
-                             fallback_provider=Fake('flash',flash) if flash else None)
+            svc=DanceService(Fake('carbon',primary),fallback_providers=(Fake('neon',neon),Fake('flash',flash)))
             try:
                 result=svc._compose_score(path,[{'text':'fixture'}],
                     [{'no':5,'id':'x','take':'v','frames':61}],100,None,fixture)
@@ -207,36 +206,36 @@ class FallbackTests(TestCase):
             self.assertEqual(read(path/'record.json')['model'],calls[-1])
             return result,calls,receipts
 
-    def test_first_neon_success_never_calls_fallback(self):
-        result,calls,receipts=self.scenario(['valid'],['valid'])
-        self.assertEqual(calls,['neon']); self.assertEqual(receipts[0]['outcome'],'accepted')
+    def test_first_carbon_success_never_calls_fallback(self):
+        result,calls,receipts=self.scenario(['valid'],['valid'],['valid'])
+        self.assertEqual(calls,['carbon']); self.assertEqual(receipts[0]['outcome'],'accepted')
         self.assertEqual(result['start'],2)
 
-    def test_neon_retries_once_then_stops_on_success(self):
-        _,calls,receipts=self.scenario([ValueError('空舞谱'),'valid'],['valid'])
-        self.assertEqual(calls,['neon','neon']); self.assertEqual([r['outcome'] for r in receipts],['failed','accepted'])
+    def test_neon_fallback_stops_on_success(self):
+        _,calls,receipts=self.scenario([ValueError('空舞谱')],['valid'],['valid'])
+        self.assertEqual(calls,['carbon','neon']); self.assertEqual([r['outcome'] for r in receipts],['failed','accepted'])
 
-    def test_neon_invalid_response_and_http_error_fall_back_only_once(self):
-        _,calls,receipts=self.scenario([{'moves':[]},ValueError('HTTP 400')],['valid'])
-        self.assertEqual(calls,['neon','neon','flash']); self.assertEqual([r['outcome'] for r in receipts],['failed','failed','accepted'])
+    def test_fallback_chain_attempts_each_model_once(self):
+        _,calls,receipts=self.scenario([{'moves':[]}],[ValueError('HTTP 400')],['valid'])
+        self.assertEqual(calls,['carbon','neon','flash']); self.assertEqual([r['outcome'] for r in receipts],['failed','failed','accepted'])
         self.assertEqual([r['usageMetadata']['promptTokenCount'] for r in receipts],[16,16,16])
-        error,calls,receipts=self.scenario([ValueError('a'),ValueError('b')],[ValueError('c')])
+        error,calls,receipts=self.scenario([ValueError('a')],[ValueError('b')],[ValueError('c')])
         self.assertIsInstance(error,ValueError)
-        self.assertEqual(calls,['neon','neon','flash']); self.assertEqual(receipts[-1]['outcome'],'failed')
+        self.assertEqual(calls,['carbon','neon','flash']); self.assertEqual(receipts[-1]['outcome'],'failed')
 
     def test_only_open_timeout_retries_even_though_result_is_unknown(self):
         timeout = StreamOpenTimeout('没有开流')
-        result,calls,receipts=self.scenario([timeout,'valid'],['valid'])
-        self.assertEqual(calls,['neon','neon'])
+        result,calls,receipts=self.scenario([timeout],['valid'],['valid'])
+        self.assertEqual(calls,['carbon','neon'])
         self.assertEqual([r['outcome'] for r in receipts],['stream_open_timeout','accepted'])
         self.assertEqual(result['start'],2)
-        result,calls,receipts=self.scenario([timeout,timeout],[timeout])
+        result,calls,receipts=self.scenario([timeout],[timeout],[timeout])
         self.assertIs(result,timeout)
-        self.assertEqual(calls,['neon','neon','flash'])
+        self.assertEqual(calls,['carbon','neon','flash'])
         self.assertEqual([r['outcome'] for r in receipts],['stream_open_timeout']*3)
 
     def test_unknown_and_authentication_errors_stop(self):
         from src.dance.provider import ConfigurationError
         for err in (UnknownOutcome('发送后断开'),ConfigurationError('网关未授权')):
-            result,calls,receipts=self.scenario([err,'valid'],['valid'])
-            self.assertIs(result,err); self.assertEqual(calls,['neon']); self.assertTrue(receipts[0]['error'])
+            result,calls,receipts=self.scenario([err],['valid'],['valid'])
+            self.assertIs(result,err); self.assertEqual(calls,['carbon']); self.assertTrue(receipts[0]['error'])
