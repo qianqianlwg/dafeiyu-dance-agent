@@ -100,6 +100,40 @@ class ProviderTests(TestCase):
                         self.assertEqual(audit['modelVerification'],verification)
                         self.assertTrue(audit['warnings'])
 
+    def test_log_keeps_all_calls_while_first_tool_call_wins(self):
+        from src.dance.io_log import AttemptLog
+        key = 'test-only-value'
+        part = {'functionCall':{'name':SCORE_TOOL,'args':{'style':'流行','moves':[]}}}
+        event = {'candidates':[{'content':{'parts':[part]},'finishReason':'STOP'}]}
+        line = b'data: '+json.dumps(event,ensure_ascii=False).encode()+b'\r\n'
+        later = line.replace('流行'.encode(),'后来一条'.encode())
+        body = [line,b'\r\n',later,b'\r\n',b': '+key.encode()+b' \xff\n']
+        response = mock.Mock(status=200)
+        response.getheader.return_value = 'text/event-stream'
+        response.readline.side_effect = io.BytesIO(b''.join(body)).readline
+        gateway = mock.Mock()
+        gateway.getresponse.return_value = response
+        client = Gemini('https://model.invalid/api/v1beta','gemini-4-neon','LOW',key)
+        with TemporaryDirectory() as tmp:
+            log = AttemptLog(Path(tmp)/'model-io'/'attempt-01.jsonl',key)
+            with mock.patch('src.dance.provider.http.client.HTTPSConnection',return_value=gateway):
+                audit = {}
+                result = client([{'inlineData':{'mimeType':'audio/mpeg','data':'dGVzdA=='}}],{},audit,lambda:None,
+                                lambda _:None,tool_history=(),log_io=log)
+                self.assertEqual(result.args['style'],'流行')
+                self.assertEqual(result.model_content['parts'],[part])
+                self.assertEqual((audit['toolCallCount'],audit['selectedToolCall']),(2,1))
+                self.assertEqual(gateway.request.call_count,1)
+            log.close()
+            raw = log.path.read_text(encoding='utf-8')
+            self.assertNotIn(key,raw)
+            self.assertNotIn('Authorization',raw)
+            rows = [json.loads(x) for x in raw.splitlines()]
+            self.assertEqual(rows[0]['body'].encode(),gateway.request.call_args.kwargs['body'])
+            self.assertEqual(rows[1]['status'],200)
+            actual = [r['line'].encode('utf-8',errors='surrogateescape') for r in rows[2:]]
+            self.assertEqual(actual,body[:-1]+[b': [REDACTED] \xff\n'])
+
     def test_orca_json_fence_with_false_heard_is_not_success(self):
         from src.dance.provider import parse_body
         from src.dance.contract import validate
@@ -341,7 +375,7 @@ class FallbackTests(TestCase):
             def __init__(self,name,items):
                 self.model=name
                 self.responses=iter(items)
-            def __call__(self,parts,schema,audit,publish,save_text,*,tool_history):
+            def __call__(self,parts,schema,audit,publish,save_text,*,tool_history,log_io):
                 calls.append(self.model); refs.append((id(parts),id(schema))); histories.append(tool_history)
                 audit['usageMetadata']={'promptTokenCount':16}
                 audit['httpStatus']=200
@@ -366,6 +400,12 @@ class FallbackTests(TestCase):
             finally:
                 svc.executor.shutdown()
             receipts=[read(p) for p in sorted((path/'receipts').glob('attempt-??.json'))]
+            for receipt in receipts:
+                io_path = path/receipt['ioLog']
+                self.assertEqual(io_path.parent.name,'model-io')
+                last = json.loads(io_path.read_text(encoding='utf-8').splitlines()[-1])
+                self.assertEqual(last['event'],'attempt_finished')
+                self.assertEqual(last['outcome'],receipt['outcome'])
             self.assertEqual(len(set(refs)),1)
             self.assertEqual(read(path/'record.json')['requestAttempts'],len(calls))
             self.assertEqual(read(path/'record.json')['model'],calls[-1])

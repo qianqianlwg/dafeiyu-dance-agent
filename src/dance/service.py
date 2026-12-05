@@ -12,6 +12,7 @@ from uuid import uuid4
 import av
 
 from .contract import decode_model_score, prompt_blocks, schema, validate
+from .io_log import AttemptLog
 from .library import Library
 from .provider import ConfigurationError, FirstVisibleTimeout, UnknownOutcome, attachment
 from .native_tempo import resolve_tempo
@@ -197,8 +198,10 @@ class DanceService:
                        model=provider.model,thinkingLevel=provider.thinking)
             prefix = folder / 'receipts' / f'attempt-{count:02d}'
             receipt = prefix.with_suffix('.json')
+            log_path = folder / 'model-io' / (prefix.name+'.jsonl')
+            log_io = AttemptLog(log_path,getattr(provider,'key',None))
             audit = dict(submitted=now(),task=label,provider='ORCA',attempt=count,requestedModel=provider.model,
-                         **input_audit)
+                         ioLog=log_path.relative_to(folder).as_posix(),**input_audit)
 
             def publish():
                 dump(receipt,audit)
@@ -208,7 +211,7 @@ class DanceService:
                 atomic(folder/'response.txt',text)
 
             try:
-                submission = provider(parts,response_schema,audit,publish,save_text,tool_history=history)
+                submission = provider(parts,response_schema,audit,publish,save_text,tool_history=history,log_io=log_io)
                 raw = submission.args
                 dump(prefix.with_suffix('.answer.json'),raw)  # Keep the model's original string IDs.
                 try:
@@ -244,6 +247,11 @@ class DanceService:
                     raise
             finally:
                 audit['ended'] = now()
+                log_io('attempt_finished',task=label,outcome=audit.get('outcome'),
+                       errorDetail=audit.get('errorDetail'),validationError=audit.get('validationError'))
+                log_io.close()
+                if log_io.error:
+                    audit.setdefault('warnings',[]).append(f'模型输入输出日志写入失败：{log_io.error}')
                 publish()
                 dump(folder/'choreography-request.json',audit)
 

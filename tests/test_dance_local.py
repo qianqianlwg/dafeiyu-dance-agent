@@ -31,7 +31,7 @@ class DanceIntegration(unittest.TestCase):
             class Model:
                 model = 'gemini-4-neon'
                 thinking = 'LOW'
-                def __call__(self,parts,schema,audit,publish,save_text,*,tool_history):
+                def __call__(self,parts,schema,audit,publish,save_text,*,tool_history,log_io):
                     audio = out/'received.mp3'
                     audio.write_bytes(base64.b64decode(parts[2]['inlineData']['data']))
                     auto = 'heard' in schema['required']

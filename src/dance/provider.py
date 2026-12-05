@@ -11,7 +11,6 @@ from urllib.parse import quote, urlsplit
 
 SCORE_TOOL = 'submit_dance_score'
 UNUSABLE_FINISH = {'MAX_TOKENS','SAFETY','RECITATION','BLOCKLIST','PROHIBITED_CONTENT','SPII',
-                   'MALFORMED_FUNCTION_CALL','UNEXPECTED_TOOL_CALL','TOO_MANY_TOOL_CALLS',
                    'IMAGE_SAFETY','IMAGE_PROHIBITED_CONTENT','IMAGE_RECITATION'}
 
 
@@ -96,7 +95,7 @@ class Gemini:
         self.temperature, self.timeout = temperature, timeout
         self.first_visible_timeout = first_visible_timeout
 
-    def __call__(self, parts, schema, audit, publish, save_text, *, tool_history=None):
+    def __call__(self, parts, schema, audit, publish, save_text, *, tool_history=None, log_io=None):
         if not self.key:
             raise ConfigurationError('未配置 ORCA_GEMINI_API_KEY；未发送请求')
         start = time.monotonic()
@@ -123,6 +122,8 @@ class Gemini:
         mark('attachmentsReady')
         body = json.dumps(request, ensure_ascii=False,separators=(',',':')).encode()
         audit['requestBytes'] = len(body); mark('jsonReady')
+        if log_io is not None:
+            log_io('request',method='POST',host=self.endpoint.hostname,path=path,body=body)
         connection = http.client.HTTPSConnection(self.endpoint.hostname,self.endpoint.port,timeout=self.timeout)
         sent = False; texts = []; model_parts = []; finish = None; version = None; done = False
         response = deadline = None
@@ -154,6 +155,9 @@ class Gemini:
             sock = connection.sock
             mark('bodySent',body_sent)
             response = connection.getresponse()
+            content_type = response.getheader('Content-Type','')
+            if log_io is not None:
+                log_io('response_headers',status=response.status,contentType=content_type)
             check_deadline()
             audit['httpStatus'] = response.status; mark('headers')
             if response.status in {502,503,504}:
@@ -162,7 +166,7 @@ class Gemini:
                 raise ConfigurationError('Gemini 网关拒绝凭据（HTTP 401）')
             if response.status != 200:
                 raise ValueError(f'Gemini 网关返回 HTTP {response.status}')
-            if 'text/event-stream' not in response.getheader('Content-Type','').lower():
+            if 'text/event-stream' not in content_type.lower():
                 raise UnknownOutcome('网关未返回 SSE；结果未知，不自动重试')
             batch = []
             def consume():
@@ -209,6 +213,8 @@ class Gemini:
                                 mark('firstVisible',received)
                             marks['lastVisible'] = round((received-start)*1000,3)
             while line := response.readline(16*1024*1024):
+                if log_io is not None:
+                    log_io('sse_line',line=line)
                 check_deadline()
                 mark('firstStreamLine')
                 if line.startswith(b'data:'):
@@ -217,9 +223,16 @@ class Gemini:
                     consume()
             check_deadline()
             consume(); mark('streamEnd')
-            calls = [p['functionCall'] for p in model_parts if 'functionCall' in p and not p.get('thought')]
-            complete_call = (len(calls)==1 and isinstance(calls[0],dict) and calls[0].get('name')==SCORE_TOOL
-                             and isinstance(calls[0].get('args'),dict))
+            call_parts = [p for p in model_parts if 'functionCall' in p and not p.get('thought')]
+            accepted_part = next((p for p in call_parts if isinstance(p['functionCall'],dict)
+                                  and p['functionCall'].get('name')==SCORE_TOOL
+                                  and isinstance(p['functionCall'].get('args'),dict)),None)
+            if use_tool:
+                audit['toolCallCount'] = len(call_parts)
+                if accepted_part is not None:
+                    audit['selectedToolCall'] = next(i for i,p in enumerate(call_parts,1) if p is accepted_part)
+                if len(call_parts)>1:
+                    audit.setdefault('warnings',[]).append(f'收到 {len(call_parts)} 条工具调用，仅处理第一条可解析的舞谱调用')
             audit['returnedModel'] = version
             audit['modelVerification'] = 'missing' if version is None else ('matched' if version==self.model else 'different')
             if audit['modelVerification'] == 'missing':
@@ -228,22 +241,24 @@ class Gemini:
                 audit.setdefault('warnings',[]).append('网关报告的模型名与请求不同；不计为指定模型的已确认测试')
             if finish in UNUSABLE_FINISH:
                 raise ValueError(f'模型输出被截断、拦截或工具调用异常：{finish}')
-            if not finish and not complete_call:
+            if not finish and accepted_part is None:
                 if done:
                     raise ValueError('模型请求已结束，但没有返回完整舞谱')
                 raise UnknownOutcome('数据流未给出结束状态且没有完整工具调用；不自动重试')
             if finish != 'STOP':
                 audit.setdefault('warnings',[]).append('网关未报告结束状态' if not finish else f'网关结束状态为 {finish}')
             if use_tool:
-                if not complete_call:
-                    raise ValueError('模型没有返回唯一且参数完整的 submit_dance_score 工具调用')
-                call = calls[0]
+                if accepted_part is None:
+                    raise ValueError('模型没有返回参数完整的 submit_dance_score 工具调用')
+                call = accepted_part['functionCall']
                 args = call['args']
                 if self.key in json.dumps(model_parts,ensure_ascii=False):
                     raise ValueError('模型返回包含配置凭据，不保存')
                 texts[:] = [json.dumps(args,ensure_ascii=False,separators=(',',':'))]
                 mark('parsed')
-                return ScoreSubmission(args,{'role':'model','parts':model_parts},call.get('id'))
+                # Continuation is for the selected call only; the raw log still has every call.
+                history_parts = [p for p in model_parts if 'functionCall' not in p or p is accepted_part]
+                return ScoreSubmission(args,{'role':'model','parts':history_parts},call.get('id'))
             text = ''.join(texts)
             if self.key in text:
                 raise ValueError('返回正文包含配置凭据，不保存')
