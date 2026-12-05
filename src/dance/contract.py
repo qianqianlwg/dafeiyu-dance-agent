@@ -56,6 +56,21 @@ def description(text, arm):
     return re.sub(r'^([^｜]+)｜\s*\d+(?:\.\d+)?\s*秒(?:[。.]?\s*｜?)',r'\1｜',text,count=1).strip('｜ ')
 
 
+def compact_v1(text):
+    """Use the main action and pose fields of recognized short cards."""
+    fields = text.split('｜')
+    if len(fields) not in (3,4) or not all(fields) or not fields[-1].startswith('起'):
+        return text
+    main, poses = fields[-2:]
+    # Keep a standalone cue unless its exact content is already conveyed in the main action.
+    cue = fields[1] if len(fields) == 4 else ''
+    if cue == '双腕靠近时短促' and '双腕短促靠近' in main:
+        cue = ''
+    main = main.replace('身体向左侧移并回到原位','向左侧移后回位')
+    poses = poses.replace('起止姿态相同：','起收均为：')
+    return '｜'.join(part for part in (main,poses,cue) if part)
+
+
 def prompt_blocks(catalog, arm, *, full_seconds, prompt, manual=None):
     if arm not in {'v1','choreo'}:
         raise ValueError('动作卡版本无效')
@@ -66,6 +81,7 @@ def prompt_blocks(catalog, arm, *, full_seconds, prompt, manual=None):
     group_line = Template(prompt['catalog']['group'])
     card_line = Template(prompt['catalog']['card'])
     language = prompt['catalog'].get('description_language','en')
+    compact = prompt['catalog'].get('compact_v1',False)
     if language not in {'zh','en'}:
         raise ValueError('动作卡详情语言须为 zh 或 en')
     key = lambda c: (c['group'].casefold(),c['speedScore'],c['speedOrder'],c['seconds'],c['no'])
@@ -75,6 +91,8 @@ def prompt_blocks(catalog, arm, *, full_seconds, prompt, manual=None):
             seconds = math.floor(c['seconds']*100+1e-7)/100
             english = c.get('descriptionsEn',{}).get(arm) if language == 'en' else None
             desc = english or description(c['descriptions'].get(arm,''),arm)
+            if compact and arm == 'v1' and not english:
+                desc = compact_v1(desc)
             label = f'{seconds:.2f}'.removesuffix('0')
             rows.append(card_line.substitute(move=move_code(c['no']),speed=c['speedScore'],seconds=label,
                                              description=f'\n{desc}' if desc else ''))

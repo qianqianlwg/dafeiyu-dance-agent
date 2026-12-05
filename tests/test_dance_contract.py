@@ -137,6 +137,15 @@ class ProviderTests(TestCase):
 
 
 class ScoreContractTests(TestCase):
+    def test_compact_v1_retains_action_poses_and_nonredundant_cues(self):
+        from src.dance.contract import compact_v1
+        base = '侧移收腕回位｜双腕靠近时短促｜身体向左侧移并回到原位，双腕短促靠近，双脚先后向外打开｜起止姿态相同：双腕低于肩，双脚位置较窄。'
+        self.assertEqual(compact_v1(base),
+            '向左侧移后回位，双腕短促靠近，双脚先后向外打开｜起收均为：双腕低于肩，双脚位置较窄。')
+        first = base.replace('双腕靠近时短促','首次双腕靠近较短促')
+        self.assertTrue(compact_v1(first).endswith('｜首次双腕靠近较短促'))
+        self.assertEqual(compact_v1('无分栏的说明。'),'无分栏的说明。')
+
     def test_yaml_field_text_updates_prompt_and_schema_together(self):
         from src.dance.contract import prompt_blocks, schema
         prompt = ConfigLoader().get_agent('dance').prompt_config
@@ -187,6 +196,7 @@ class LibraryTests(TestCase):
             self.assertEqual(catalog[0]['descriptions']['v1'],text)
             prompt=ConfigLoader().get_agent('dance').prompt_config
             prompt['catalog']['description_language']='zh'
+            prompt['catalog']['compact_v1']=False
             shared,_=prompt_blocks(catalog,'v1',full_seconds=169.35,prompt=prompt)
             self.assertIn('002,1/10,2.0s\n侧移收腕回位｜向左侧移。',shared)
             self.assertNotIn('Step left and return.',shared)
