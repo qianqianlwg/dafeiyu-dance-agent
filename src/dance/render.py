@@ -14,7 +14,7 @@ def render(folder, answer, catalog, duration):
     bank = {(c['id'], c['take']): c for c in catalog}
     native = []
     for i, move in enumerate(answer['moves']):
-        blend = 0 if not i else round(1 - .5*(move['speed']-1)/9, 3)
+        blend = 0 if not i else round(1 - .5*(move['speed']-1)/9, 2)
         native.append([move['move'], move['end'], move['hit'], 0, move['lead'], blend, move['idea']])
     resolved = expand({'moves': native}, catalog, bank, bounded=True)
     phrases = []
@@ -91,3 +91,4 @@ def render(folder, answer, catalog, duration):
     dump(folder/'cut-checks.json', cuts)
     adapt(folder, {'q':np.concatenate((q,tq)), 'root':np.concatenate((root,tr))})
     return len(phrases)
+

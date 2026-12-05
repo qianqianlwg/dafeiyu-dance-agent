@@ -171,4 +171,19 @@ models:
   #   base_url_env: OPENAI_BASE_URL
   #   default_model: gpt-4o-mini
 
+  orca_gemini:
+    name: ORCA
+    provider: gemini_native
+    api_key_env: ORCA_GEMINI_API_KEY
+    base_url_env: ORCA_GEMINI_BASE_URL
+    default_model: gemini-4-neon
+    available_models:
+      - name: gemini-4-neon
+        api_model: gemini-4-neon
+        description: 单次听音与编舞，原生多模态流式接口
+        temperature: 0.25
+        thinking_enabled: true
+        effort: low
+
 default_model_provider: multi
+

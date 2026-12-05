@@ -1,0 +1,103 @@
+"""Single native Gemini SSE call. No retries, redirects, tool calls, or credential persistence."""
+import base64
+import http.client
+import json
+import time
+from urllib.parse import quote, urlsplit
+
+
+class UnknownOutcome(RuntimeError):
+    pass
+
+
+def attachment(path, mime):
+    return {'inlineData': {'mimeType': mime, 'data': base64.b64encode(path.read_bytes()).decode('ascii')}}
+
+
+class Gemini:
+    def __init__(self, endpoint, model, thinking, key, temperature=.25, timeout=480):
+        self.endpoint = urlsplit(endpoint)
+        if (self.endpoint.scheme != 'https' or not self.endpoint.hostname or self.endpoint.username is not None
+                or self.endpoint.password is not None or self.endpoint.query or self.endpoint.fragment):
+            raise ValueError('Gemini 网关需为 HTTPS API 根路径')
+        self.model, self.thinking, self.key = model, thinking, key
+        self.temperature, self.timeout = temperature, timeout
+
+    def __call__(self, parts, schema, audit, publish, save_text):
+        if not self.key:
+            raise ValueError('未配置 ORCA_GEMINI_API_KEY；未发送请求')
+        start = time.monotonic()
+        marks = audit.setdefault('timing', {}).setdefault('atMs', {})
+        def mark(name):
+            if name not in marks:
+                marks[name] = round((time.monotonic()-start)*1000, 3)
+                publish()
+        generation = dict(temperature=self.temperature, thinkingConfig={'thinkingLevel': self.thinking},
+                          responseMimeType='application/json', responseJsonSchema=schema)
+        path = self.endpoint.path.rstrip('/')+'/models/'+quote(self.model,safe='')+':streamGenerateContent?alt=sse'
+        audit.update(requestedModel=self.model, generationConfig={'temperature':self.temperature,
+                     'thinkingConfig':generation['thinkingConfig']})
+        mark('attachmentsReady')
+        body = json.dumps({'contents': [{'role':'user','parts':parts}], 'generationConfig':generation},
+                          ensure_ascii=False,separators=(',',':')).encode()
+        audit['requestBytes'] = len(body); mark('jsonReady')
+        connection = http.client.HTTPSConnection(self.endpoint.hostname,self.endpoint.port,timeout=self.timeout)
+        sent = False; texts = []; finish = None; version = None
+        try:
+            mark('connectStart'); connection.connect(); mark('connected')
+            # Once send starts a connection failure cannot establish whether the gateway accepted the request.
+            sent = True
+            connection.request('POST', path, body=body, headers={'Content-Type':'application/json',
+                               'Accept':'text/event-stream','x-goog-api-key':self.key,'Authorization':'Bearer '+self.key})
+            mark('bodySent')
+            response = connection.getresponse(); audit['httpStatus'] = response.status; mark('headers')
+            if response.status in {502,503,504}:
+                raise UnknownOutcome(f'HTTP {response.status}：已发送，结果未知，不自动重试')
+            if response.status != 200:
+                raise ValueError(f'Gemini 网关返回 HTTP {response.status}；未重试')
+            if 'text/event-stream' not in response.getheader('Content-Type','').lower():
+                raise UnknownOutcome('网关未返回 SSE；结果未知，不自动重试')
+            batch = []
+            def consume():
+                nonlocal version,finish
+                if not batch:
+                    return
+                raw = b'\n'.join(batch); batch.clear()
+                if raw.strip() == b'[DONE]':
+                    return
+                event = json.loads(raw); mark('firstData')
+                version = event.get('modelVersion') or version
+                audit['returnedModel'] = version
+                if 'usageMetadata' in event:
+                    audit['usageMetadata'] = {k:v for k,v in event['usageMetadata'].items()
+                                              if isinstance(v,(int,float,list))}
+                for c in (event.get('candidates') or [])[:1]:
+                    finish = c.get('finishReason') or finish
+                    audit['finishReason'] = finish
+                    for part in c.get('content',{}).get('parts',[]):
+                        if not part.get('thought') and part.get('text'):
+                            texts.append(part['text']); mark('firstVisible')
+                            marks['lastVisible'] = round((time.monotonic()-start)*1000,3)
+            while line := response.readline(16*1024*1024):
+                mark('firstStreamLine')
+                if line.startswith(b'data:'):
+                    batch.append(line[5:].strip())
+                elif not line.strip():
+                    consume()
+            consume(); mark('streamEnd')
+            if not finish:
+                raise UnknownOutcome('数据流未给出结束状态；不自动重试')
+            if version != self.model or finish != 'STOP':
+                raise ValueError(f'返回模型或结束状态不符合配置：{version} / {finish}')
+            value = json.loads(''.join(texts)); mark('parsed')
+            return value
+        except (OSError, http.client.HTTPException) as exc:
+            if sent:
+                raise UnknownOutcome('请求发出后连接中断；不自动重试') from exc
+            raise RuntimeError('未能连接 Gemini 网关') from exc
+        finally:
+            connection.close()
+            text = ''.join(texts)
+            if text and self.key not in text:
+                save_text(text)
+            mark('end')

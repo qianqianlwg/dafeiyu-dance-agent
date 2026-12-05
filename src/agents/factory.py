@@ -37,6 +37,10 @@ class AgentFactory:
         config = self._loader.get_agent(agent_name)
         self._logger.debug(f"创建 Agent: {config.name} (type={config.type})")
 
+        if config.type == "dance":
+            from .dance_agent import DanceAgent
+            return DanceAgent.from_config(config, self._loader.get_model_provider(config.model.provider))
+
         # 1. 获取 Agent 类
         if config.type not in _AGENT_TYPES:
             available = ", ".join(_AGENT_TYPES.keys())
@@ -69,3 +73,4 @@ class AgentFactory:
     def available_types() -> list[str]:
         """列出所有可用的 Agent 类型。"""
         return list(_AGENT_TYPES.keys())
+

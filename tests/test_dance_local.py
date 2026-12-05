@@ -1,0 +1,83 @@
+"""Integration against the local media with a fake model; makes no external requests."""
+import base64
+import math
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import time
+import unittest
+
+from src.dance.contract import make_prompt, validate
+from src.dance.service import DanceService, duration
+from src.dance.storage import ASSETS, read
+
+
+@unittest.skipUnless((ASSETS/'motions/catalog.json').is_file(), 'import dance assets first')
+class DanceIntegration(unittest.TestCase):
+    def test_whole_audio_single_call_real_replay_and_manual_single_call(self):
+        with TemporaryDirectory() as tmp:
+            # Real imported source/audio/rig, isolated output. No source review changes.
+            svc = DanceService(None)
+            out = Path(tmp)
+            svc.folder = lambda id: out / id
+            moves = svc.library.approved()
+            clip = max(moves,key=lambda c:c['seconds'])
+            svc.library.approved = lambda: [clip]
+            track = svc.tracks()[0]
+            calls = []
+            class Model:
+                model = 'gemini-4-neon'
+                thinking = 'LOW'
+                def __call__(self,parts,schema,audit,publish,save_text):
+                    audio = out/'received.mp3'
+                    audio.write_bytes(base64.b64decode(parts[1]['inlineData']['data']))
+                    auto = 'heard' in schema['required']
+                    calls.append((auto,duration(audio)))
+                    assert parts[2]['inlineData']['mimeType']=='video/mp4'
+                    assert f'{clip["no"]:03d} 号' in parts[0]['text']
+                    width = math.ceil(30/min(clip['seconds'],2.0))
+                    end = 30/width
+                    speed = [1,10]
+                    rows = [dict(move=clip['no'],end=30 if i==width-1 else (i+1)*end,hit=(i+.5)*end,lead='脚步',
+                                 speed=speed[i%2],name='交叉换重步',sound='鼓组保持律动',idea='收步落重，接入下一句侧移') for i in range(width)]
+                    audit.update(requestedModel=self.model,returnedModel=self.model,finishReason='STOP',
+                                 httpStatus=200,usageMetadata={'promptTokenCount':100})
+                    return ({'heard':True,'start':3,'end':33,'duration':30} if auto else {}) | {'style':'Hip-hop','moves':rows}
+            svc.provider = Model()
+            for mode in ({},{'start':4,'seconds':30,'card':'choreo'}):
+                j = svc.compose(track['id'],**mode)
+                deadline = time.monotonic()+90
+                while (status:=svc.get_status(j.id))['status'] not in ('ready','failed','unknown') and time.monotonic()<deadline:
+                    time.sleep(.1)
+                self.assertEqual(status['status'],'ready',status)
+                self.assertEqual(status['requestAttempts'],1)
+                self.assertEqual(status['start'],mode.get('start',3))
+                self.assertEqual(status['playbackDuration'],31)
+                f = svc.folder(j.id)
+                self.assertEqual(read(f/'motion.json')['source']['n'],931)
+                p = read(f/'phrases.json')
+                self.assertEqual([x['blend'] for x in p[:3]],[0,.5,1.])
+                self.assertLessEqual(p[1]['actualBlend'],.5)
+                self.assertAlmostEqual(duration(f/'audio.m4a'),31,delta=.08)
+                self.assertFalse(list(f.glob('*.mp4')))
+            self.assertEqual(len(calls),2)
+            self.assertTrue(calls[0][0]); self.assertAlmostEqual(calls[0][1],track['duration'],delta=.16)
+            self.assertFalse(calls[1][0]); self.assertAlmostEqual(calls[1][1],30,delta=.16)
+            svc.executor.shutdown()
+
+    def test_snapshot_policy_and_rejected_motion(self):
+        svc=DanceService(None)
+        approved=svc.library.approved()
+        rejected=next(c for c in svc.library.inventory() if not c['enabled'])
+        body=make_prompt(approved,'v1',[],full_seconds=100)
+        self.assertNotIn(f'{rejected["no"]:03d} 号。',body)
+        self.assertNotIn('offset',body)
+        self.assertNotIn('骨架实测',body)
+        move=dict(move=rejected['no'],end=30,hit=10,lead='脚',speed=5,name='换重步',sound='鼓点',idea='收步后接侧移')
+        answer=dict(style='Hip-hop',heard=True,start=0,end=30,duration=30,moves=[move])
+        with self.assertRaisesRegex(ValueError,'不在本次已审动作池'):
+            validate(answer,approved,100)
+        svc.executor.shutdown()
+
+
+if __name__ == '__main__':
+    unittest.main()
