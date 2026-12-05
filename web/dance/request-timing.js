@@ -1,5 +1,5 @@
 const RequestTiming = (() => {
- const phases=[['准备并序列化','attachmentsReady','jsonReady'],['建立连接','connectStart','connected'],['写入请求','connected','bodySent'],['等待响应头','bodySent','headers'],['等待可见正文','headers','firstVisible'],['接收剩余正文','firstVisible','lastVisible'],['流结束与解析','lastVisible','parsed']];
+ const phases=[['准备并序列化','attachmentsReady','jsonReady'],['建立连接','connectStart','connected'],['写入请求','connected','bodySent'],['等待响应头','bodySent','headers'],['等待开流（从请求发完）','bodySent','firstData'],['开流后等待可见正文','firstData','firstVisible'],['未开流超时（从请求发完）','bodySent','streamOpenTimeout'],['接收剩余正文','firstVisible','lastVisible'],['流结束与解析','lastVisible','parsed']];
  const box=document.getElementById('requestClock');let seq=0;
  const node=(tag,text)=>Object.assign(document.createElement(tag),{textContent:text});
  const sec=ms=>(ms/1000).toFixed(3)+' 秒';
@@ -17,7 +17,11 @@ const RequestTiming = (() => {
     for(const [label,f,t] of phases)if(Number.isFinite(a[f])&&Number.isFinite(a[t])){
      table.insertRow().append(node('th',label),node('td',sec(a[t]-a[f])));
     }
-    if(Number.isFinite(a.firstVisible))d.append(node('p','首段可见正文：'+sec(a.firstVisible)));
+    if(!Number.isFinite(a.firstData)&&Number.isFinite(a.headers)&&Number.isFinite(a.firstVisible)){
+     table.insertRow().append(node('th','从响应头到可见正文'),node('td',sec(a.firstVisible-a.headers)));
+    }
+    if(Number.isFinite(a.bodySent)&&Number.isFinite(a.firstVisible))d.append(node('p','首段可见正文（从请求发完）：'+sec(a.firstVisible-a.bodySent)));
+    else if(Number.isFinite(a.firstVisible))d.append(node('p','首段可见正文：'+sec(a.firstVisible)));
     if(x.errorDetail)d.append(node('p',x.errorDetail));
     d.append(table);box.append(d);
    }

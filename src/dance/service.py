@@ -13,7 +13,7 @@ import av
 
 from .contract import prompt_blocks, schema, validate
 from .library import Library
-from .provider import ConfigurationError, UnknownOutcome, attachment
+from .provider import ConfigurationError, StreamOpenTimeout, UnknownOutcome, attachment
 from .native_tempo import resolve_tempo
 from .references import grid
 from .storage import ASSETS, atomic, child, dump, ffmpeg, read, sha
@@ -226,6 +226,10 @@ class DanceService:
                 resolve_tempo(response,catalog)
                 audit['outcome'] = 'accepted'
                 return response
+            except StreamOpenTimeout as e:
+                audit.update(error=True,outcome='stream_open_timeout',errorDetail=str(e)[:300])
+                if count==len(attempts):
+                    raise
             except (UnknownOutcome,ConfigurationError) as e:
                 audit.update(error=True,outcome='unknown' if isinstance(e,UnknownOutcome) else 'configuration',errorDetail=str(e)[:300])
                 raise

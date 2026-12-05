@@ -1,6 +1,7 @@
 """Single native Gemini SSE call. No retries, redirects, tool calls, or credential persistence."""
 import base64
 import http.client
+import io
 import json
 import re
 import time
@@ -11,8 +12,40 @@ class UnknownOutcome(RuntimeError):
     pass
 
 
+class StreamOpenTimeout(UnknownOutcome):
+    """A sent request gave no SSE data before the deadline; the caller may retry."""
+
+
 class ConfigurationError(ValueError):
     """Shared gateway credentials/configuration cannot be fixed by changing models."""
+
+
+class _DeadlineReader(io.RawIOBase):
+    """Recalculate the timeout for each socket read, even inside headers/chunks."""
+
+    def __init__(self, sock, before_read):
+        # Hold a real socket file so Connection: close cannot release it early.
+        self.raw = sock.makefile('rb', buffering=0)
+        self.sock, self.before_read = sock, before_read
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        self.before_read(self.sock)
+        return self.raw.readinto(buffer)
+
+    def close(self):
+        self.raw.close()
+        super().close()
+
+
+class _ResponseSocket:
+    def __init__(self, sock, before_read):
+        self.sock, self.before_read = sock, before_read
+
+    def makefile(self, mode):
+        return io.BufferedReader(_DeadlineReader(self.sock,self.before_read))
 
 
 def attachment(path, mime):
@@ -34,22 +67,25 @@ def parse_body(text):
 
 
 class Gemini:
-    def __init__(self, endpoint, model, thinking, key, temperature=.25, timeout=480):
+    def __init__(self, endpoint, model, thinking, key, temperature=.25, timeout=480, stream_open_timeout=45):
         self.endpoint = urlsplit(endpoint)
         if (self.endpoint.scheme != 'https' or not self.endpoint.hostname or self.endpoint.username is not None
                 or self.endpoint.password is not None or self.endpoint.query or self.endpoint.fragment):
             raise ValueError('Gemini 网关需为 HTTPS API 根路径')
         self.model, self.thinking, self.key = model, thinking, key
         self.temperature, self.timeout = temperature, timeout
+        self.stream_open_timeout = stream_open_timeout
 
     def __call__(self, parts, schema, audit, publish, save_text):
         if not self.key:
             raise ConfigurationError('未配置 ORCA_GEMINI_API_KEY；未发送请求')
         start = time.monotonic()
-        marks = audit.setdefault('timing', {}).setdefault('atMs', {})
-        def mark(name):
+        timing = audit.setdefault('timing', {})
+        timing['streamOpenTimeoutMs'] = self.stream_open_timeout * 1000
+        marks = timing.setdefault('atMs', {})
+        def mark(name, at=None):
             if name not in marks:
-                marks[name] = round((time.monotonic()-start)*1000, 3)
+                marks[name] = round(((time.monotonic() if at is None else at)-start)*1000, 3)
                 publish()
         generation = dict(temperature=self.temperature, thinkingConfig={'thinkingLevel': self.thinking},
                           responseMimeType='application/json', responseJsonSchema=schema)
@@ -62,14 +98,37 @@ class Gemini:
         audit['requestBytes'] = len(body); mark('jsonReady')
         connection = http.client.HTTPSConnection(self.endpoint.hostname,self.endpoint.port,timeout=self.timeout)
         sent = False; texts = []; finish = None; version = None; done = False
+        response = deadline = None
+
+        def check_deadline(at=None):
+            if deadline is not None and (time.monotonic() if at is None else at) >= deadline:
+                mark('streamOpenTimeout')
+                raise StreamOpenTimeout(f'请求发完 {self.stream_open_timeout:g} 秒未收到有效 SSE 数据；已断开本地连接，上游结果未知')
+
+        def before_read(sock):
+            if deadline is not None:
+                now = time.monotonic()
+                check_deadline(now)
+                sock.settimeout(deadline-now)
+
+        def response_class(sock, *args, **kwargs):
+            return http.client.HTTPResponse(_ResponseSocket(sock,before_read),*args,**kwargs)
+
+        connection.response_class = response_class
+
         try:
             mark('connectStart'); connection.connect(); mark('connected')
             # Once send starts a connection failure cannot establish whether the gateway accepted the request.
             sent = True
             connection.request('POST', path, body=body, headers={'Content-Type':'application/json',
                                'Accept':'text/event-stream','x-goog-api-key':self.key,'Authorization':'Bearer '+self.key})
-            mark('bodySent')
-            response = connection.getresponse(); audit['httpStatus'] = response.status; mark('headers')
+            body_sent = time.monotonic()
+            deadline = body_sent + self.stream_open_timeout
+            sock = connection.sock
+            mark('bodySent',body_sent)
+            response = connection.getresponse()
+            check_deadline()
+            audit['httpStatus'] = response.status; mark('headers')
             if response.status in {502,503,504}:
                 raise UnknownOutcome(f'HTTP {response.status}：已发送，结果未知，不自动重试')
             if response.status == 401:
@@ -80,14 +139,26 @@ class Gemini:
                 raise UnknownOutcome('网关未返回 SSE；结果未知，不自动重试')
             batch = []
             def consume():
-                nonlocal version,finish,done
+                nonlocal version,finish,done,deadline
                 if not batch:
                     return
                 raw = b'\n'.join(batch); batch.clear()
+                if not raw.strip():
+                    return
                 if raw.strip() == b'[DONE]':
                     done = True
                     return
-                event = json.loads(raw); mark('firstData')
+                event = json.loads(raw)
+                if not isinstance(event,dict):
+                    raise ValueError('Gemini SSE 数据不是 JSON 对象')
+                if not event:
+                    return
+                if deadline is not None:
+                    received = time.monotonic()
+                    check_deadline(received)
+                    deadline = None
+                    sock.settimeout(self.timeout)
+                    mark('firstData',received)
                 version = event.get('modelVersion') or version
                 audit['returnedModel'] = version
                 if 'usageMetadata' in event:
@@ -101,11 +172,13 @@ class Gemini:
                             texts.append(part['text']); mark('firstVisible')
                             marks['lastVisible'] = round((time.monotonic()-start)*1000,3)
             while line := response.readline(16*1024*1024):
+                check_deadline()
                 mark('firstStreamLine')
                 if line.startswith(b'data:'):
                     batch.append(line[5:].strip())
                 elif not line.strip():
                     consume()
+            check_deadline()
             consume(); mark('streamEnd')
             if not finish and done:
                 raise ValueError('模型请求已结束，但没有返回完整舞谱')
@@ -119,10 +192,15 @@ class Gemini:
             value = parse_body(text); mark('parsed')
             return value
         except (OSError, http.client.HTTPException) as exc:
+            if isinstance(exc,TimeoutError) and deadline is not None:
+                check_deadline(deadline)
+            check_deadline()
             if sent:
                 raise UnknownOutcome('请求发出后连接中断；不自动重试') from exc
             raise RuntimeError('未能连接 Gemini 网关') from exc
         finally:
+            if response is not None:
+                response.close()
             connection.close()
             text = ''.join(texts)
             if text and self.key not in text:

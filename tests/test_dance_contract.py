@@ -1,10 +1,13 @@
+import http.client
 import io
 import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Event, Thread
 from tempfile import TemporaryDirectory
 from pathlib import Path
 from unittest import TestCase, mock
 
-from src.dance.provider import Gemini, UnknownOutcome
+from src.dance.provider import Gemini, StreamOpenTimeout, UnknownOutcome
 from src.dance.library import Library
 from src.dance.storage import dump
 
@@ -53,6 +56,75 @@ class ProviderTests(TestCase):
     def test_partial_text_recoverable_without_retry(self):
         _,text=self.run_fake([{'candidates':[{'content':{'parts':[{'text':'{"ok":'}]}}]}])
         self.assertEqual(text,['{"ok":'])
+
+
+    def run_delayed_stream(self, phase):
+        limit = .2
+        release = Event()
+        first = b'data: {"modelVersion":"gemini-4-neon"}\n\n'
+        last = b'data: {"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"{}"}]}}]}\n\n'
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers['Content-Length']))
+                if phase == 'headers':
+                    release.wait(3)
+                    return
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/event-stream')
+                self.end_headers()  # HTTP/1.0 detaches the socket in getresponse.
+                try:
+                    if phase == 'heartbeats':
+                        while not release.is_set():
+                            self.wfile.write(b': heartbeat\n\ndata: \n\ndata: {}\n\n')
+                            release.wait(.02)
+                    elif phase == 'partial':
+                        self.wfile.write(first[:-1])  # No dispatch delimiter yet.
+                        release.wait(3)
+                    else:
+                        self.wfile.write(first)
+                        if not release.wait(limit * 2):
+                            self.wfile.write(last)
+                except OSError:
+                    pass
+
+            def log_message(self,*args):
+                pass
+
+        audit = {}
+        with ThreadingHTTPServer(('127.0.0.1',0),Handler) as server:
+            thread = Thread(target=server.serve_forever,kwargs={'poll_interval':.02},daemon=True)
+            thread.start()
+            client = Gemini(f'https://127.0.0.1:{server.server_port}','gemini-4-neon','LOW','test-key',
+                            timeout=2,stream_open_timeout=limit)
+            try:
+                with mock.patch('src.dance.provider.http.client.HTTPSConnection',http.client.HTTPConnection):
+                    if phase == 'open':
+                        self.assertEqual(client([{'text':'test'}],{},audit,lambda:None,lambda text:None),{})
+                    else:
+                        with self.assertRaises(StreamOpenTimeout):
+                            client([{'text':'test'}],{},audit,lambda:None,lambda text:None)
+            finally:
+                release.set()
+                server.shutdown()
+                thread.join()
+        return audit['timing']['atMs'], limit * 1000
+
+    def test_hard_deadline_until_first_complete_data_event(self):
+        for phase in ('headers','heartbeats','partial'):
+            with self.subTest(phase=phase):
+                marks, limit = self.run_delayed_stream(phase)
+                elapsed = marks['streamOpenTimeout']-marks['bodySent']
+                self.assertAlmostEqual(elapsed,limit,delta=limit)
+                self.assertNotIn('firstData',marks)
+                self.assertEqual('headers' in marks,phase != 'headers')
+                self.assertEqual('firstStreamLine' in marks,phase != 'headers')
+
+    def test_open_stream_can_return_visible_text_after_deadline(self):
+        marks, limit = self.run_delayed_stream('open')
+        self.assertLess(marks['firstData']-marks['bodySent'],limit)
+        self.assertGreater(marks['firstVisible']-marks['bodySent'],limit)
+        self.assertNotIn('streamOpenTimeout',marks)
 
 
 class LibraryTests(TestCase):
@@ -130,6 +202,17 @@ class FallbackTests(TestCase):
         error,calls,receipts=self.scenario([ValueError('a'),ValueError('b')],[ValueError('c')])
         self.assertIsInstance(error,ValueError)
         self.assertEqual(calls,['neon','neon','flash']); self.assertEqual(receipts[-1]['outcome'],'failed')
+
+    def test_only_open_timeout_retries_even_though_result_is_unknown(self):
+        timeout = StreamOpenTimeout('没有开流')
+        result,calls,receipts=self.scenario([timeout,'valid'],['valid'])
+        self.assertEqual(calls,['neon','neon'])
+        self.assertEqual([r['outcome'] for r in receipts],['stream_open_timeout','accepted'])
+        self.assertEqual(result['start'],2)
+        result,calls,receipts=self.scenario([timeout,timeout],[timeout])
+        self.assertIs(result,timeout)
+        self.assertEqual(calls,['neon','neon','flash'])
+        self.assertEqual([r['outcome'] for r in receipts],['stream_open_timeout']*3)
 
     def test_unknown_and_authentication_errors_stop(self):
         from src.dance.provider import ConfigurationError
