@@ -312,13 +312,12 @@ class Gemini:
                 check_deadline()
                 consume()
             except TimeoutError as exc:
-                if not isinstance(exc,_TerminalDrainExpired):
-                    try:
-                        check_deadline()
-                    except _TerminalDrainExpired:
-                        pass
-                    else:
-                        raise
+                # Once the terminal deadline controls the socket timeout, an OS timeout
+                # is the end of the grace period even if monotonic is a few ms early.
+                terminal_controls_read = terminal_deadline is not None and (deadline is None or terminal_deadline <= deadline)
+                if not isinstance(exc,_TerminalDrainExpired) and not terminal_controls_read:
+                    check_deadline()
+                    raise
                 audit['streamClosure'] = 'terminal_grace_elapsed'
                 audit.setdefault('warnings',[]).append('模型已结束，网关未及时关闭连接；按已收数据处理')
             else:
