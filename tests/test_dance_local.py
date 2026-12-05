@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import time
 import unittest
 
-from src.dance.contract import make_prompt, validate
+from src.dance.contract import make_prompt, prompt_blocks, validate
 from src.dance.service import DanceService, duration
 from src.dance.storage import ASSETS, read
 
@@ -29,13 +29,13 @@ class DanceIntegration(unittest.TestCase):
                 thinking = 'LOW'
                 def __call__(self,parts,schema,audit,publish,save_text):
                     audio = out/'received.mp3'
-                    audio.write_bytes(base64.b64decode(parts[0]['inlineData']['data']))
+                    audio.write_bytes(base64.b64decode(parts[2]['inlineData']['data']))
                     auto = 'heard' in schema['required']
                     calls.append((auto,duration(audio)))
-                    assert parts[0]['inlineData']['mimeType']=='audio/mpeg'
-                    assert parts[1]['inlineData']['mimeType']=='video/mp4'
-                    assert parts[1]['videoMetadata']=={'fps':4}
-                    assert f'{clip["no"]:03d} 号' in parts[2]['text']
+                    assert parts[2]['inlineData']['mimeType']=='audio/mpeg'
+                    assert parts[3]['inlineData']['mimeType']=='video/mp4'
+                    assert parts[3]['videoMetadata']=={'fps':4}
+                    assert f'{clip["no"]:03d} 号' in parts[0]['text']
                     width = math.ceil(30/min(clip['seconds'],2.0))
                     end = 30/width
                     speed = [1,10]
@@ -65,6 +65,19 @@ class DanceIntegration(unittest.TestCase):
             self.assertTrue(calls[0][0]); self.assertAlmostEqual(calls[0][1],track['duration'],delta=.16)
             self.assertFalse(calls[1][0]); self.assertAlmostEqual(calls[1][1],30,delta=.16)
             svc.executor.shutdown()
+
+    def test_shared_text_prefix_does_not_depend_on_song_or_segment(self):
+        svc = DanceService(None)
+        pool = svc.library.approved()[:2]
+        shared_a, task_a = prompt_blocks(pool,'v1',[],full_seconds=211.2)
+        shared_b, task_b = prompt_blocks(pool,'v1',[],full_seconds=189)
+        shared_c, task_c = prompt_blocks(pool,'v1',[],full_seconds=189,manual=(50,30))
+        changed, _ = prompt_blocks(pool[:1],'v1',[],full_seconds=211.2)
+        self.assertEqual(shared_a,shared_b)
+        self.assertEqual(shared_a,shared_c)
+        self.assertNotEqual(shared_a,changed)
+        self.assertEqual(len({task_a,task_b,task_c}),3)
+        svc.executor.shutdown()
 
     def test_snapshot_policy_and_rejected_motion(self):
         svc=DanceService(None)

@@ -35,7 +35,7 @@ def description(text, arm):
     return re.sub(r'^([^｜]+)｜\s*\d+(?:\.\d+)?\s*秒(?:[。.]?\s*｜?)',r'\1｜',text,count=1).strip('｜ ')
 
 
-def make_prompt(catalog, arm, pages, *, full_seconds, manual=None, policy=''):
+def prompt_blocks(catalog, arm, pages, *, full_seconds, manual=None, policy=''):
     if arm not in {'v1','choreo'}:
         raise ValueError('动作卡版本无效')
     if manual is None:
@@ -53,16 +53,20 @@ def make_prompt(catalog, arm, pages, *, full_seconds, manual=None, policy=''):
             desc = description(c['descriptions'].get(arm,''),arm)
             rows.append(f"{c['no']:03d} 号。动作快慢：{c['speedScore']}/10。动作时长：{seconds:.2f} 秒。"+(f'\n{desc}' if desc else ''))
     page_info = '；'.join(f"{p['start']/15:.2f}–{p['end']/15:.2f}s [{','.join(map(str,p['ids']))}]" for p in pages)
-    return f'''你是单人舞编舞。第一个附件是唯一需要听的 MP3 音乐；第二个附件是无声的动作图鉴，只用于看动作。不要把图鉴无声当成原曲无声。{clock}
+    shared = f'''你是单人舞编舞。随后有两个媒体附件：第一个是唯一需要听的 MP3 音乐，第二个是无声的动作图鉴，只用于看动作。不要把图鉴无声当成原曲无声。
 
 {policy}
 每句先听当前音乐状态，再判断动作原速、重音密度和幅度，最后核对前后实际切点的支撑脚、重心、方向和收势。高潮仍在时别突然降能量，听到减弱、留白或收尾时主动收小动作；不要做等长动作拼盘。优先全身、清楚的步伐和换重，不靠细小手势。只有在都满足音乐、时长和衔接的候选间随机选，不按列表位置默认选；有意呼应的动作可复用。
 动作从素材开头原速播放，每句只用一个素材；时长不能超过动作卡时长，留少量余量。第一句从片内 0 秒起，下一句从前句 end 开始，最后一句的 end 必须等于目标片长。hit 取该句范围内的音乐重音，不另填播放速度倍率或交接时长。
 动作图鉴每页 3×3，从左上到右下编号如下；片段是原速示意，不表示完整时长：{page_info}
 
-{chr(10).join(rows)}
+{chr(10).join(rows)}'''
+    output = f'''仅返回一个 JSON 对象，含舞风 style 和 moves{('，以及 heard/start/end/duration' if manual is None else '')}。moves 逐句按时间直接输出，不要另外的听感列表或构想。每条仅有：{ '；'.join(f'{k}（{v[1]}）' for k,v in FIELDS.items()) }。'''
+    return shared, f'{clock}\n\n{output}'
 
-仅返回一个 JSON 对象，含舞风 style 和 moves{('，以及 heard/start/end/duration' if manual is None else '')}。moves 逐句按时间直接输出，不要另外的听感列表或构想。每条仅有：{ '；'.join(f'{k}（{v[1]}）' for k,v in FIELDS.items()) }。'''
+
+def make_prompt(catalog, arm, pages, *, full_seconds, manual=None, policy=''):
+    return '\n\n'.join(prompt_blocks(catalog, arm, pages, full_seconds=full_seconds, manual=manual, policy=policy))
 
 
 def validate(answer, catalog, full_seconds, manual=None):

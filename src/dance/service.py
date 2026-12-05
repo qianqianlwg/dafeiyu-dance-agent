@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import av
 
-from .contract import make_prompt, schema, validate
+from .contract import prompt_blocks, schema, validate
 from .library import Library
 from .provider import ConfigurationError, UnknownOutcome, attachment
 from .native_tempo import resolve_tempo
@@ -174,11 +174,11 @@ class DanceService:
             upload = folder/'model-audio.mp3'
             encode(self.assets,path,upload,manual=manual,full_seconds=full)
             atlas,pages = self.grid_builder(catalog,self.assets)
-            prompt = make_prompt(catalog,card,pages,full_seconds=full,manual=manual,policy=self.policy)
-            atomic(folder/'prompt.txt',prompt)
+            shared, task = prompt_blocks(catalog,card,pages,full_seconds=full,manual=manual,policy=self.policy)
+            atomic(folder/'prompt.txt',shared+'\n\n'+task)
             video = attachment(atlas,'video/mp4')
             video['videoMetadata'] = {'fps':4}
-            parts = [attachment(upload,'audio/mpeg'),video,{'text':prompt}]
+            parts = [{'text':shared},{'text':task},attachment(upload,'audio/mpeg'),video]
             response = self._compose_score(folder, parts, catalog, full, manual, upload, atlas)
             self._bake(folder,path,catalog,response,full,manual)
         except UnknownOutcome as e:
@@ -201,6 +201,8 @@ class DanceService:
                            audioInputMode='whole-track-base64' if manual is None else 'segment-base64',
                            audioSeconds=duration(upload) if upload.suffix=='.mp3' else None,
                            mediaPartOrder=[p.get('inlineData',{}).get('mimeType','text') for p in parts])
+        if parts and 'text' in parts[0]:
+            input_audit['sharedPrefixSha256'] = hashlib.sha256(parts[0]['text'].encode()).hexdigest()
         for count,(label,provider) in enumerate(attempts,1):
             self.state(folder,'choreographing',requestAttempts=count,attemptLabel=label,
                        model=provider.model,thinkingLevel=provider.thinking)
