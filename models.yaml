@@ -1,0 +1,174 @@
+# 模型配置文件
+# DeepSeek V4 系列：thinking_enabled 控制思考模式（通过 API 参数，非不同模型名）
+# 思考模式（Anthropic 格式）：output_config.effort = high / max
+# 非思考模式：不传 output_config
+
+models:
+  deepseek:
+    name: "DeepSeek"
+    provider: anthropic                        # 接口协议：anthropic / openai
+    api_key_env: ANTHROPIC_API_KEY
+    base_url_env: ANTHROPIC_BASE_URL
+    default_model: deepseek-v4-pro             # 默认：V4 Pro 非思考版
+
+    available_models:
+
+      # ── V4 Pro ────────────────────────────────────────────────
+      - name: deepseek-v4-pro                  # 选择 ID
+        api_model: deepseek-v4-pro             # 实际传给 API 的模型名
+        description: "V4 Pro 非思考版，高质量对话"
+        temperature: 0
+        thinking_enabled: false
+
+      - name: deepseek-v4-pro-thinking
+        api_model: deepseek-v4-pro             # 同一个模型名，由参数控制思考
+        description: "V4 Pro 思考版（effort=high），适合复杂推理"
+        temperature: 1
+        thinking_enabled: true
+        effort: high
+
+      - name: deepseek-v4-pro-thinking-max
+        api_model: deepseek-v4-pro
+        description: "V4 Pro 思考版（effort=max），最强推理"
+        temperature: 1
+        thinking_enabled: true
+        effort: max
+
+      # ── V4 Flash ──────────────────────────────────────────────
+      - name: deepseek-v4-flash
+        api_model: deepseek-v4-flash
+        description: "V4 Flash 非思考版，轻量快速，性价比高"
+        temperature: 0
+        thinking_enabled: false
+
+      - name: deepseek-v4-flash-thinking
+        api_model: deepseek-v4-flash
+        description: "V4 Flash 思考版（effort=high），快速推理"
+        temperature: 1
+        thinking_enabled: true
+        effort: high
+
+      # ── 旧版（兼容保留）───────────────────────────────────────
+      - name: deepseek-chat
+        api_model: deepseek-chat
+        description: "DeepSeek V3 对话模型（旧版）"
+        temperature: 0
+        thinking_enabled: false
+
+      - name: deepseek-reasoner
+        api_model: deepseek-reasoner
+        description: "DeepSeek R1 推理模型（旧版）"
+        temperature: 0
+        thinking_enabled: false
+
+  # ── 多模型聚合（DashScope Anthropic 兼容端点）─────────────────
+  # 支持：通义千问 / Kimi / GLM / MiniMax，统一通过 Anthropic 协议调用
+  multi:
+    name: "多模型聚合"
+    provider: anthropic                        # 接口协议：anthropic（DashScope /apps/anthropic）
+    api_key_env: MULTI_API_KEY
+    base_url_env: MULTI_BASE_URL
+    default_model: qwen3.6-plus                # 默认：Qwen 3.6 Plus 思考版
+
+    available_models:
+
+      # ── 通义千问 ────────────────────────────────────────────
+      - name: qwen3.5-plus
+        api_model: qwen3.5-plus
+        description: "Qwen 3.5 Plus 思考版，平衡推理与速度"
+        temperature: 0.7
+        thinking_enabled: true
+        effort: high
+      
+      - name: deepseek-v4-pro
+        api_model: deepseek-v4-pro
+        description: "DeepSeek V4 Pro 思考版，平衡推理与速度"
+        temperature: 0.4
+        thinking_enabled: true
+        effort: max
+
+      - name: qwen3.6-plus
+        api_model: qwen3.6-plus
+        description: "Qwen 3.6 Plus 思考版，强推理，适合复杂分析"
+        temperature: 0.7
+        thinking_enabled: true
+        effort: high
+
+      - name: qwen3.6-plus-max
+        api_model: qwen3.6-plus
+        description: "Qwen 3.6 Plus 深度思考版（effort=max），最强推理"
+        temperature: 0.7
+        thinking_enabled: true
+        effort: max
+
+      - name: qwen3.6-plus-fast
+        api_model: qwen3.6-plus
+        description: "Qwen 3.6 Plus 非思考版，快速响应"
+        temperature: 0
+        thinking_enabled: false
+
+      - name: qwen3-max
+        api_model: qwen3-max
+        description: "Qwen 3 Max，高质量对话，适合精密任务"
+        temperature: 0.7
+        thinking_enabled: true
+        effort: high
+
+      # ── Kimi ────────────────────────────────────────────────
+      - name: kimi-k2.5
+        api_model: kimi-k2.5
+        description: "Kimi K2.5 思考版，长上下文擅长数据分析"
+        temperature: 0.7
+        thinking_enabled: true
+        effort: high
+
+      - name: kimi-k2.5-fast
+        api_model: kimi-k2.5
+        description: "Kimi K2.5 非思考版，快速响应"
+        temperature: 0
+        thinking_enabled: false
+
+      # ── GLM（智谱）──────────────────────────────────────────
+      - name: glm-5
+        api_model: glm-5
+        description: "GLM-5 思考版，智谱最新旗舰，中文推理强"
+        temperature: 0.7
+        thinking_enabled: true
+        effort: high
+
+      - name: glm-5-fast
+        api_model: glm-5
+        description: "GLM-5 非思考版，快速响应"
+        temperature: 0
+        thinking_enabled: false
+
+      - name: glm-4.7
+        api_model: glm-4.7
+        description: "GLM-4.7 思考版，成熟稳定"
+        temperature: 0.7
+        thinking_enabled: true
+        effort: high
+
+      # ── MiniMax ─────────────────────────────────────────────
+      - name: minimax-m2.5
+        api_model: minimax-m2.5
+        description: "MiniMax M2.5 思考版，多语言能力强"
+        temperature: 0.7
+        thinking_enabled: true
+        effort: high
+
+      - name: minimax-m2.5-fast
+        api_model: minimax-m2.5
+        description: "MiniMax M2.5 非思考版，快速响应"
+        temperature: 0
+        thinking_enabled: false
+
+  # 预留：后续可添加更多提供商
+  # openai:
+  #   name: "OpenAI"
+  #   provider: openai
+  #   api_key_env: OPENAI_API_KEY
+  #   base_url_env: OPENAI_BASE_URL
+  #   default_model: gpt-4o-mini
+
+default_model_provider: multi
