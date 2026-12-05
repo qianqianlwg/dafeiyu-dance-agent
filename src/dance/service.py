@@ -95,11 +95,14 @@ class DanceService:
         return child(self.assets/'runs',job_id)
 
     def get_status(self, job_id):
-        record = read(self.folder(job_id)/'record.json')
         with self.lock:
+            record = read(self.folder(job_id)/'record.json')
             if record['status'] not in TERMINAL and job_id not in self.pending:
-                record.update(status='interrupted', error='进程已停止；不会自动重新提交模型请求')
-        return record
+                last = record['events'][-1]['at']
+                stale = (datetime.now(timezone.utc)-datetime.fromisoformat(last)).total_seconds()>900
+                if stale:
+                    record.update(status='interrupted', error='调度长时间没有更新；不会自动重新提交模型请求')
+            return record
 
     def records(self):
         root = self.assets/'runs'
@@ -197,9 +200,10 @@ class DanceService:
         """Repair local playback using a saved or corrected response, without making any paid call."""
         folder = self.folder(job_id)
         with self.lock:
-            if job_id in self.pending or self.get_status(job_id)['strategy']!='dance-one-call/1':
+            status = self.get_status(job_id)
+            if job_id in self.pending or status['strategy']!='dance-one-call/1' or status['status'] not in TERMINAL:
                 raise ValueError('该记录不能用单请求的本地重解算')
-            if self.get_status(job_id)['status']=='ready':
+            if status['status']=='ready':
                 raise ValueError('已经可回放，不覆盖成品')
             snap = read(folder/'snapshot.json')
             source = self._tracks().get(snap['trackId'])

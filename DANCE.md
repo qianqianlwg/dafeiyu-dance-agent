@@ -1,0 +1,54 @@
+# Agent Dance · 本机舞蹈调度
+
+## 启动
+
+目前工作副本已导入本机素材。全新副本先用 Python 3.12 或更高版本创建舞蹈环境，用下列命令导入素材。舞蹈不改原数据分析项目的 Python 版本约束，也不依赖其旧 `.venv`。
+
+```powershell
+py -3.12 -m venv .venv-dance
+.\.venv-dance\Scripts\python.exe -m pip install -r dance-requirements.txt
+.\.venv-dance\Scripts\python.exe -B scripts/import_dance.py "C:\Users\Administrator\Desktop\ai舞蹈" --cards "D:\可选路径\Terra_新版动作卡_281版本.csv"
+.\run-dance.cmd
+```
+
+导入只读旧项目；`--cards` 省略时不用文字动作卡，只使用编号、动作速度评分、真实时长和骨架图鉴。动作素材和卡片须编号、动作 ID、版本及秒数一致，才采用文字说明。重新导入不会覆盖目标库已有的审核决定；正常编舞只读 `D:\agentdance` 的库，不跟旧调度台双向同步。素材、原曲、角色、FFmpeg、调度结果留在本机 `assets/`，不提交 Git，也不要把本机使用的授权素材发布出去。
+
+同一个服务：
+
+| 页面 | 用途 |
+| --- | --- |
+| `http://127.0.0.1:18790/dance` | 原舞台、角色和布局、播放、指令模式、调度记录与请求耗时、用量 |
+| `http://127.0.0.1:18790/dance/compose` | 选本机原曲，自动选段或指定区间，选择一种动作卡 |
+| `http://127.0.0.1:18790/dance/motions` | 分类、搜索、预览、审核开启、停用、撤回审核 |
+
+主站 `ws_app:app` 也挂载同一路由。舞蹈调度只允许本机回环访问，写操作还要求同源与本机会话令牌。不要将任何现有后台通过公网代理转发。独立舞台 `run-dance.cmd` 绑定回环并关闭代理头处理；原服务与旧目录不用启动。
+
+## 默认模型与请求
+
+在 `D:\agentdance\.env` 本地配置 `ORCA_GEMINI_API_KEY`，再重启。默认 ORCA `gemini-4-neon` / `LOW`；网关可通过 `ORCA_GEMINI_BASE_URL` 覆盖。没有密钥也可以预览、审核和打开原有回放，不能发起付费调度。ORCA 实扣和倍率没有配置，页面不把历史其他供应商倍率套到 ORCA。
+
+自动调度发送完整原曲（单声道低码率 MP3，目标不超过 3 MB，Base64）与冻结的已审全身动作九宫格，让模型在**同一个响应**中选出 30–60 秒区间并返回舞句。指定区间模式发送该片段，一样只调用一次。JSON 保留专业中文动作名、`sound`、`idea`、整数 `speed`，不要求模型写 `blend`、独立听感表、片号或反馈。原速优先；必要时沿用本地 0.90–1.10 倍上限，超出则保留原回答并报错，不悄悄改招或重发。切点交接受重音保护；音乐完结后追加一秒静音站姿。产物为舞台回放数据和音频，不自动导出成片，也不自动审片。九宫格缓存中的短视频是模型参考，不是生成作品。
+
+历史只迁入《恋爱ing》和《小半》，两条各保存一轮原选段和一轮编舞回执，播放文件按字节复制。新旧记录的回执不可混为一谈。网关中断或响应不合法时，在 `assets/runs/<id>/` 留存回执和可用正文，无自动续跑。
+
+## Python 调用
+
+```python
+from src.agents.factory import AgentFactory
+from src.config.loader import ConfigLoader
+
+agent = AgentFactory(ConfigLoader()).create("dance")
+tracks = agent.dance.tracks()
+job = agent.compose(tracks[0]["id"], card="v1")
+print(agent.get_status(job.id))  # 轮询至 ready / failed / unknown / interrupted
+# 指定区间：agent.compose(track_id, start=30, seconds=45, card="choreo")
+# 本地重解算：agent.render_saved(job.id, corrected_answer)；不再发送请求
+```
+
+## 当前边界
+
+- 待审、停用、历史下架、研究限定、非全身不送给模型。提交时冻结，审核页改动影响下一次提交，不污染正在进行的任务。
+- 没有命中文字动作卡的已审动作仍允许使用，只用实测快慢评分、时长和图鉴，不补写未经确认的动作描述。
+- 本次不迁移旧作助手、复编、下载器、历史 MP4、实验页，以及自动审片。真实需要视频评价时，仍按原视频审片约定，由 Gemini 4 Argon 独立审成片。
+
+测试：`.\.venv-dance\Scripts\python.exe -B -m unittest discover -s tests -p "test_dance*.py" -v`。模型测试替身不发外网；本机联动测试需要先导入素材。

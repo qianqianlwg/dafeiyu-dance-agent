@@ -89,7 +89,10 @@ class Gemini:
                 raise UnknownOutcome('数据流未给出结束状态；不自动重试')
             if version != self.model or finish != 'STOP':
                 raise ValueError(f'返回模型或结束状态不符合配置：{version} / {finish}')
-            value = json.loads(''.join(texts)); mark('parsed')
+            text = ''.join(texts)
+            if self.key in text:
+                raise ValueError('返回正文包含配置凭据，不保存')
+            value = json.loads(text); mark('parsed')
             return value
         except (OSError, http.client.HTTPException) as exc:
             if sent:

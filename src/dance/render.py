@@ -85,10 +85,9 @@ def render(folder, answer, catalog, duration):
                      moves=[{k:p[k] for k in ('id','take','at','t')} for p in phrases],
                      cues=[dict(t=p['t'],at=p['at'],watch=p['display'],sound=p['sound'],idea=p['idea']) for p in phrases],
                      arms=[],feet=[],torso=[],accents=[],executionScore={'moves': resolved['moves'],'layers': []})
-    dump(folder/'model-score.json', {'moves':native, 'style':answer['style']})
+    dump(folder/'model-score.json', answer)
     dump(folder/'execution-score.json', direction['executionScore'])
     dump(folder/'phrases.json', phrases); dump(folder/'direction.json', direction); dump(folder/'music-plan.json', plan)
     dump(folder/'cut-checks.json', cuts)
     adapt(folder, {'q':np.concatenate((q,tq)), 'root':np.concatenate((root,tr))})
     return len(phrases)
-
