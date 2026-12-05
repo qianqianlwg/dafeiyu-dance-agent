@@ -29,6 +29,18 @@ MAX_PENDING = 3
 ID = re.compile(r'[a-zA-Z0-9_-]{1,75}')
 
 
+@dataclass(frozen=True)
+class ModelAudioProfile:
+    byte_limit: int
+    sample_rate: int
+    max_bitrate: int
+    frame_ms: int
+
+
+COMPACT_AUDIO = ModelAudioProfile(MODEL_AUDIO_BYTES,16_000,24_000,60)
+CLEAR_AUDIO = ModelAudioProfile(500_000,24_000,48_000,20)
+
+
 def now():
     return datetime.now(timezone.utc).isoformat(timespec='milliseconds')
 
@@ -40,7 +52,7 @@ def duration(path):
         return f.duration / 1_000_000
 
 
-def encode(assets, source, dest, *, manual=None, replay=False, full_seconds=None):
+def encode(assets, source, dest, *, manual=None, replay=False, full_seconds=None, profile=COMPACT_AUDIO):
     command = [ffmpeg(assets),'-hide_banner','-loglevel','error','-nostdin','-y']
     if manual is not None:
         command += ['-ss',str(manual[0])]
@@ -59,20 +71,22 @@ def encode(assets, source, dest, *, manual=None, replay=False, full_seconds=None
         command += ['-t',str(seconds)]
     # Budget encoded media (not Base64), reserving room for Ogg pages and packet headers.
     # Round down to keep short songs close to the cap without ever trimming a full track.
-    bitrate = min(24_000,int((MODEL_AUDIO_BYTES-7000)*8/seconds)//200*200)
+    limit = profile.byte_limit
+    reserve = min(7000,limit//10)
+    bitrate = min(profile.max_bitrate,int((limit-reserve)*8/seconds)//200*200)
     for _ in range(4):
         if bitrate < 500:
             break
-        subprocess.run(command+['-ar','16000','-ac','1','-c:a','libopus','-b:a',str(bitrate),
-                       '-vbr','off','-application','audio','-frame_duration','60',str(dest)],
+        subprocess.run(command+['-ar',str(profile.sample_rate),'-ac','1','-c:a','libopus','-b:a',str(bitrate),
+                       '-vbr','off','-application','audio','-frame_duration',str(profile.frame_ms),str(dest)],
                        stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=120,check=True)
         size = dest.stat().st_size
-        if size<=MODEL_AUDIO_BYTES:
+        if size<=limit:
             if abs(duration(dest)-seconds)>.16:
                 raise ValueError('音频编码校验不通过，未提交错误时钟')
             return
-        bitrate = min(bitrate-200,int(bitrate*MODEL_AUDIO_BYTES/size*.95)//200*200)
-    raise ValueError('音频无法在 100 KB 以内完整编码；未裁短或发送')
+        bitrate = min(bitrate-200,int(bitrate*limit/size*.95)//200*200)
+    raise ValueError(f'音频无法在 {limit//1000} KB 以内完整编码；未裁短或发送')
 
 
 @dataclass(frozen=True)
@@ -81,12 +95,14 @@ class Job:
 
 
 class DanceService:
-    def __init__(self, provider, *, prompt, assets=ASSETS, render_fn=None, fallback_providers=()):
+    def __init__(self, provider, *, prompt, assets=ASSETS, render_fn=None, fallback_providers=(),
+                 model_audio_profile=COMPACT_AUDIO):
         self.assets = Path(assets)
         self.library = Library(self.assets)
         self.provider, self.prompt = provider, prompt
         self.fallback_providers = tuple(fallback_providers)
         self.render_fn = render_fn
+        self.model_audio_profile = model_audio_profile
         self.executor = ThreadPoolExecutor(max_workers=MAX_PENDING,thread_name_prefix='dance')
         self.lock = RLock()
         self.pending = set()
@@ -187,7 +203,7 @@ class DanceService:
             if sha(path)!=snapshot['sourceHash'] or any(sha(c['path'])!=c['clipSha256'] for c in catalog):
                 raise ValueError('原曲或动作素材在排队后被替换，未提交请求')
             upload = folder/'model-audio.ogg'
-            encode(self.assets,path,upload,manual=manual,full_seconds=full)
+            encode(self.assets,path,upload,manual=manual,full_seconds=full,profile=self.model_audio_profile)
             shared, task = prompt_blocks(catalog,card,full_seconds=full,manual=manual,prompt=self.prompt)
             atomic(folder/'prompt.txt',shared+'\n\n'+task)
             parts = [{'text':shared},{'text':task},attachment(upload,MODEL_AUDIO_MIME)]
@@ -205,6 +221,8 @@ class DanceService:
         attempts = [('首次编舞',self.provider,())]
         attempts.extend((f'第 {i} 次兜底',provider,()) for i,provider in enumerate(self.fallback_providers,1))
         input_audit = dict(audioBytes=upload.stat().st_size,audioSha256=sha(upload),
+                           audioByteLimit=self.model_audio_profile.byte_limit,
+                           audioEncodeSampleRate=self.model_audio_profile.sample_rate,
                            audioInputMode='whole-track-base64' if manual is None else 'segment-base64',
                            audioSeconds=duration(upload) if upload.suffix.lower() in AUDIO else None,
                            mediaPartOrder=[p.get('inlineData',{}).get('mimeType','text') for p in parts])

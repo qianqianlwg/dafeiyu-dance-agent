@@ -8,7 +8,7 @@ import unittest
 
 from src.config.loader import ConfigLoader
 from src.dance.contract import make_prompt, prompt_blocks, validate
-from src.dance.service import DanceService, MODEL_AUDIO_BYTES, duration
+from src.dance.service import COMPACT_AUDIO, CLEAR_AUDIO, DanceService, MODEL_AUDIO_BYTES, duration, encode
 from src.dance.storage import ASSETS, read
 
 
@@ -83,6 +83,35 @@ class DanceIntegration(unittest.TestCase):
             self.assertTrue(calls[0][0]); self.assertAlmostEqual(calls[0][1],track['duration'],delta=.16)
             self.assertFalse(calls[1][0]); self.assertAlmostEqual(calls[1][1],30,delta=.16)
             svc.executor.shutdown()
+
+    def test_clear_audio_has_larger_budget_without_trimming_or_changing_default(self):
+        import av
+        svc = DanceService(None,prompt=self.prompt)
+        self.assertIs(svc.model_audio_profile,COMPACT_AUDIO)
+        self.assertEqual((COMPACT_AUDIO.byte_limit,CLEAR_AUDIO.byte_limit),(100_000,500_000))
+        try:
+            source = max(svc._tracks().values(),key=duration)
+            full = duration(source)
+            with TemporaryDirectory() as tmp:
+                compact = Path(tmp)/'compact.ogg'
+                clear = Path(tmp)/'clear.ogg'
+                for path,profile in ((compact,COMPACT_AUDIO),(clear,CLEAR_AUDIO)):
+                    encode(svc.assets,source,path,full_seconds=full,profile=profile)
+                    self.assertLessEqual(path.stat().st_size,profile.byte_limit)
+                    self.assertAlmostEqual(duration(path),full,delta=.16)
+                    with av.open(str(path)) as audio:
+                        self.assertEqual(audio.streams.audio[0].codec_context.channels,1)
+                        self.assertEqual(audio.streams.audio[0].codec_context.name,'opus')
+                self.assertGreater(clear.stat().st_size,compact.stat().st_size*2)
+        finally:
+            svc.executor.shutdown()
+
+    def test_lyric_cue_is_kept_in_sound_without_a_new_field(self):
+        from src.dance.contract import schema
+        sound = schema(True,self.prompt)['properties']['moves']['items']['properties']['sound']['description']
+        self.assertIn('原文歌词',sound)
+        self.assertIn('不猜词',sound)
+        self.assertNotIn('lyrics',schema(True,self.prompt)['properties']['moves']['items']['properties'])
 
     def test_shared_text_prefix_does_not_depend_on_song_or_segment(self):
         svc = DanceService(None,prompt=self.prompt)
