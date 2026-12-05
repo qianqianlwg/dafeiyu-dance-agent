@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -243,9 +244,18 @@ class DanceService:
                                  outcome='validation_failed')
                     if history or raw.get('heard') is False:
                         raise
-                    # Continue the original model turn with a genuine tool response.
-                    attempts.insert(count,('同模型修正',provider,submission.feedback(error)))
-                    audit['outcome'] = 'repair_requested'
+                    if submission.model_content is not None:
+                        # Continue the original model turn with a genuine tool response.
+                        repair = submission.feedback(error)
+                        audit['outcome'] = 'repair_requested'
+                    else:
+                        # An escaped/ordinary JSON response isn't a real tool call.
+                        correction = Template(self.prompt['output']['retry_without_tool']).substitute(
+                            error=json.dumps(error,ensure_ascii=False))
+                        repair = ({'role':'model','parts':[{'text':json.dumps(raw,ensure_ascii=False)}]},
+                                  {'role':'user','parts':[{'text':correction}]})
+                        audit['outcome'] = 'text_score_repair_requested'
+                    attempts.insert(count,('同模型修正',provider,repair))
                     continue
                 audit['outcome'] = 'accepted'
                 return response

@@ -163,6 +163,41 @@ class ProviderTests(TestCase):
         tail = {'functionCall':{'name':'','args':{'moves':[]},'id':'two'}}
         self.assertEqual(score_call([head,tail]),(0,head,head,False))
 
+    def test_orca_stream_reassembles_json_argument_substrings(self):
+        from src.dance.provider import score_call
+        head = {'functionCall':{'name':SCORE_TOOL,'args':{}},'thoughtSignature':'opaque'}
+        blank = {'functionCall':{'name':'','args':{}}}
+        def fragment(text, ident='call-1'):
+            return {'functionCall':{'args':{'arguments':text},'id':ident}}
+        args = {'heard':True,'start':2,'end':32,'style':'流行','moves':[{'move':'010'}]}
+        raw = json.dumps(args,ensure_ascii=False)
+        pieces = [fragment(raw[i:i+7]) for i in range(0,len(raw),7)]
+        later = {'functionCall':{'name':SCORE_TOOL,'args':{'style':'另一次'}}}
+        index,source,parsed,joined = score_call([head,blank,*pieces,later])
+        self.assertEqual((index,source,joined),(0,head,True))
+        self.assertEqual(parsed,{'thoughtSignature':'opaque','functionCall':{'name':SCORE_TOOL,'args':args,'id':'call-1'}})
+        self.assertIs(score_call([head,blank,pieces[0],fragment(raw[7:],'other'),later])[2],later)
+        self.assertIsNone(score_call([head,blank,pieces[0]])[2])
+
+    def test_escaped_text_score_is_not_invented_as_a_tool_call(self):
+        status = {'heard':False,'start':0,'end':0,'style':'','moves':[]}
+        model_parts = [{'text':'ignored','thought':True},{'text':'<escape>'+json.dumps(status)+'</escape>'}]
+        event = {'candidates':[{'finishReason':'STOP','content':{'parts':model_parts}}]}
+        response = mock.Mock(status=200)
+        response.getheader.return_value = 'text/event-stream'
+        response.readline.side_effect = io.BytesIO(b'data: '+json.dumps(event).encode()+b'\n\n').readline
+        gateway = mock.Mock()
+        gateway.getresponse.return_value = response
+        client = Gemini('https://model.invalid/api/v1beta','gemini-3.8-flash','LOW','test-key')
+        audit = {}
+        with mock.patch('src.dance.provider.http.client.HTTPSConnection',return_value=gateway):
+            submission = client([],{},audit,lambda:None,lambda _:None,tool_history=())
+        self.assertEqual(submission.args,status)
+        self.assertEqual(audit['scoreSource'],'text_json')
+        self.assertIsNone(submission.model_content)
+        with self.assertRaises(ValueError):
+            submission.feedback({'code':'test'})
+
     def test_connect_failure_is_classified_before_request_is_sent(self):
         gateway = mock.Mock()
         gateway.connect.side_effect = OSError('refused')
@@ -263,6 +298,50 @@ class ProviderTests(TestCase):
                 self.assertNotIn('firstVisible',marks)
                 self.assertEqual('headers' in marks,phase != 'headers')
                 self.assertEqual('firstStreamLine' in marks,phase != 'headers')
+
+    def test_finishes_on_done_or_short_grace_even_if_socket_stays_open(self):
+        for done in (False,True):
+            with self.subTest(done=done):
+                release = Event()
+                part = {'functionCall':{'name':SCORE_TOOL,'args':{'moves':[]}}}
+                score = {'candidates':[{'finishReason':'STOP','content':{'parts':[part]}}]}
+                usage = {'usageMetadata':{'promptTokenCount':57}}
+                class Handler(BaseHTTPRequestHandler):
+                    def do_POST(self):
+                        self.rfile.read(int(self.headers['Content-Length']))
+                        self.send_response(200)
+                        self.send_header('Content-Type','text/event-stream')
+                        self.end_headers()
+                        try:
+                            for event in (score,usage):
+                                self.wfile.write(b'data: '+json.dumps(event).encode()+b'\n\n')
+                            if done:
+                                self.wfile.write(b'data: [DONE]\n\n')
+                            while not release.wait(.02):
+                                self.wfile.write(b': heartbeat\n\n')
+                        except OSError:
+                            pass
+                    def log_message(self,*args):
+                        pass
+                with ThreadingHTTPServer(('127.0.0.1',0),Handler) as server:
+                    thread = Thread(target=server.serve_forever,kwargs={'poll_interval':.02},daemon=True)
+                    thread.start()
+                    audit = {}
+                    client = Gemini(f'https://127.0.0.1:{server.server_port}','gemini-3.8-flash','LOW','test-key',
+                                    timeout=2,first_visible_timeout=1)
+                    try:
+                        with mock.patch('src.dance.provider.http.client.HTTPSConnection',http.client.HTTPConnection), \
+                             mock.patch('src.dance.provider.TERMINAL_DRAIN_SECONDS',.15):
+                            sub = client([],{},audit,lambda:None,lambda _:None,tool_history=())
+                    finally:
+                        release.set()
+                        server.shutdown()
+                        thread.join()
+                self.assertEqual(sub.args,{'moves':[]})
+                self.assertEqual(audit['usageMetadata']['promptTokenCount'],57)
+                self.assertEqual(audit['streamClosure'],'done' if done else 'terminal_grace_elapsed')
+                marks = audit['timing']['atMs']
+                self.assertLess(marks['streamEnd']-marks['finishSeen'],800)
 
     def test_first_visible_text_releases_deadline_for_remaining_output(self):
         marks, limit = self.run_delayed_stream('visible')
@@ -425,6 +504,8 @@ class FallbackTests(TestCase):
                 value=next(self.responses)
                 if isinstance(value,Exception):
                     raise value
+                if value == 'escaped_invalid':
+                    return ScoreSubmission({**valid,'moves':[]},None)
                 if value == 'short_motion':
                     value = {**valid, 'moves':[dict(valid['moves'][0],end=2.4),*valid['moves'][1:]]}
                 args = valid if value=='valid' else value
@@ -459,6 +540,12 @@ class FallbackTests(TestCase):
                     self.assertEqual(set(retry),{'text'})
                     self.assertIn('submit_dance_score',retry['text'])
                     self.assertIn(r['errorDetail'],retry['text'])
+                if r['outcome']=='text_score_repair_requested':
+                    old_model,correction = histories[i+1]
+                    self.assertEqual(old_model['role'],'model')
+                    self.assertEqual(correction['role'],'user')
+                    self.assertNotIn('functionResponse',correction['parts'][0])
+                    self.assertIn(r['errorDetail'],correction['parts'][0]['text'])
                 if r['outcome']=='repair_requested':
                     feedback = histories[i+1][1]['parts'][0]['functionResponse']
                     self.assertEqual(feedback['response']['error'],r['validationError'])
@@ -498,6 +585,12 @@ class FallbackTests(TestCase):
             self.assertIs(result,second)
             self.assertEqual(calls,['carbon','carbon'])
             self.assertEqual(receipts[-1]['outcome'],outcome)
+
+    def test_escaped_invalid_score_retries_same_model_without_fake_function_response(self):
+        result,calls,receipts=self.scenario(['escaped_invalid','valid'],['valid'],['valid'])
+        self.assertEqual(result['start'],2)
+        self.assertEqual(calls,['carbon','carbon'])
+        self.assertEqual([r['outcome'] for r in receipts],['text_score_repair_requested','accepted'])
 
     def test_short_motion_repaired_by_the_same_model(self):
         result,calls,receipts=self.scenario(['short_motion','valid'],['valid'],['valid'])
