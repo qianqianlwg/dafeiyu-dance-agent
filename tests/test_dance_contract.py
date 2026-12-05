@@ -151,11 +151,26 @@ class ScoreContractTests(TestCase):
         prompt = ConfigLoader().get_agent('dance').prompt_config
         prompt['fields']['move']['sound'] = '测试：只描述当前音乐重音。'
         shared, task = prompt_blocks([], 'v1', full_seconds=169.35, prompt=prompt)
-        self.assertIn(prompt['system'],shared)
+        self.assertIn(prompt['system'].translate(str.maketrans('。，、；', '.,,;')),shared)
         self.assertIn('约 169.35 秒',task)
-        self.assertIn('sound（测试：只描述当前音乐重音。）',task)
+        self.assertIn('sound(测试:只描述当前音乐重音.)',task)
         sound = schema(True,prompt)['properties']['moves']['items']['properties']['sound']
-        self.assertEqual(sound,{'type':'string','description':'测试：只描述当前音乐重音。'})
+        self.assertEqual(sound,{'type':'string','description':'测试:只描述当前音乐重音.'})
+
+    def test_model_text_normalizes_separators_but_preserves_structure(self):
+        from src.dance.contract import prompt_blocks
+        prompt = ConfigLoader().get_agent('dance').prompt_config
+        src = '向左侧移。｜起收均为：双脚并拢|短促回位。'
+        clip = dict(no=2, group='LA Hip-hop', speedScore=1, speedOrder=0, seconds=2.,
+                    descriptions={'v1':src, 'choreo':src})
+        for arm in ('v1','choreo'):
+            with self.subTest(arm=arm):
+                shared,task = prompt_blocks([clip],arm,full_seconds=169.35,prompt=prompt)
+                self.assertIn('LA Hip-hop:\n002,1/10,2.0s\n向左侧移. 起收均为:双脚并拢. 短促回位.',shared)
+                self.assertNotRegex(shared + task, r'[｜|【】。，、；：（）–]')
+                self.assertIn('30-60 秒',task)
+                self.assertEqual(json.loads(task.splitlines()[-1])['move'],'010')
+        self.assertEqual(clip['descriptions']['v1'],src)
 
     def test_model_contract_describes_clocks_and_accepts_model_facing_ids_only(self):
         from src.dance.contract import decode_model_score, schema
@@ -198,11 +213,11 @@ class LibraryTests(TestCase):
             prompt['catalog']['description_language']='zh'
             prompt['catalog']['compact_v1']=False
             shared,_=prompt_blocks(catalog,'v1',full_seconds=169.35,prompt=prompt)
-            self.assertIn('002,1/10,2.0s\n侧移收腕回位｜向左侧移。',shared)
+            self.assertIn('002,1/10,2.0s\n侧移收腕回位. 向左侧移.',shared)
             self.assertNotIn('Step left and return.',shared)
             prompt['catalog']['description_language']='en'
             shared,_=prompt_blocks(catalog,'v1',full_seconds=169.35,prompt=prompt)
-            self.assertIn('编号,速度,时长\n【类别：流行基础】\n002,1/10,2.0s\nStep left and return.',shared)
+            self.assertIn('编号,速度,时长\n流行基础:\n002,1/10,2.0s\nStep left and return.',shared)
             self.assertNotIn('中幅度',shared)
             self.assertNotIn('2.00 秒',shared)
             self.assertNotIn('侧移收腕回位',shared)

@@ -10,17 +10,32 @@ MOVE_TYPES = {'move':'string','end':'number','hit':'number','lead':'string',
               'speed':'integer','name':'string','sound':'string','idea':'string'}
 
 
+_PROMPT_PUNCT = str.maketrans({
+    '，': ',', '、': ',', '。': '.', '；': ';', '：': ':',
+    '！': '!', '？': '?', '（': '(', '）': ')',
+    '【': None, '】': None, '［': '[', '］': ']',
+    '–': '-', '—': '-', '－': '-', '　': ' ',
+})
+
+
+def prompt_punctuation(text):
+    # Keep the clause boundary without sending a decorative card separator.
+    text = re.sub(r'([.!?。！？])?[ \t]*[|｜]+[ \t]*',
+                  lambda m: (m[1] or '.') + ' ', text)
+    return text.translate(_PROMPT_PUNCT)
+
+
 def object_of(fields):
     return dict(type='object',properties=fields,required=list(fields),additionalProperties=False)
 
 
 def schema(auto, prompt):
     fields = prompt['fields']
-    out = {k:dict(type=t,description=fields['selection'][k])
+    out = {k:dict(type=t,description=prompt_punctuation(fields['selection'][k]))
            for k,t in SELECTION_TYPES.items()} if auto else {}
-    row = {k:dict(type=t,description=fields['move'][k]) for k,t in MOVE_TYPES.items()}
+    row = {k:dict(type=t,description=prompt_punctuation(fields['move'][k])) for k,t in MOVE_TYPES.items()}
     row['speed'].update(minimum=1,maximum=10)
-    out.update({k:dict(type=t,description=fields['score'][k]+(fields['no_audio'][k] if auto else ''))
+    out.update({k:dict(type=t,description=prompt_punctuation(fields['score'][k]+(fields['no_audio'][k] if auto else '')))
                 for k,t in SCORE_TYPES.items()})
     out['moves']['items'] = object_of(row)
     return object_of(out)
@@ -101,7 +116,7 @@ def prompt_blocks(catalog, arm, *, full_seconds, prompt, manual=None):
     move_fields = '；'.join(f"{k}（{prompt['fields']['move'][k]}）" for k in MOVE_TYPES)
     instruction = Template(output['instruction']).substitute(move_fields=move_fields,
                   selection_fields=output['selection_fields'] if auto else '')
-    return shared, f"{clock}\n\n{instruction}\n{output['example']}"
+    return prompt_punctuation(shared), prompt_punctuation(f"{clock}\n\n{instruction}\n{output['example']}")
 
 
 def make_prompt(catalog, arm, *, full_seconds, prompt, manual=None):

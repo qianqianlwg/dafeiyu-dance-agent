@@ -25,7 +25,7 @@ prompt:
 
   # 动作卡内容仍由过审目录实时提供；这里只管发给模型的排版。
   catalog:
-    group: '【类别：$group】'
+    group: '$group:'
     header: '编号,速度,时长'
     description_language: zh  # zh：中文原卡；en：优先用匹配的英文详情
     compact_v1: true  # 精简中文简卡详情，不改编舞版和原卡
