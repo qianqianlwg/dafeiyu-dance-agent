@@ -4,7 +4,7 @@ agent:
   type: dance
 model:
   provider: orca_gemini
-  model_name: gemini-4-neon
+  model_name: gemini-4-carbon
   temperature: 0.25
   retry_on_failure: true
   fallback_model_name: gemini-3.8-flash

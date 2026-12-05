@@ -176,8 +176,15 @@ models:
     provider: gemini_native
     api_key_env: ORCA_GEMINI_API_KEY
     base_url_env: ORCA_GEMINI_BASE_URL
-    default_model: gemini-4-neon
+    default_model: gemini-4-carbon
     available_models:
+      - name: gemini-4-carbon
+        api_model: gemini-4-carbon
+        description: 单次听音与编舞，默认原生多模态流式接口
+        temperature: 0.25
+        thinking_enabled: true
+        effort: low
+
       - name: gemini-4-neon
         api_model: gemini-4-neon
         description: 单次听音与编舞，原生多模态流式接口
