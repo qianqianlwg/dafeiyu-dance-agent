@@ -62,7 +62,7 @@ def prompt_blocks(catalog, arm, *, full_seconds, prompt, manual=None):
     auto = manual is None
     clock = (Template(prompt['selection']['auto']).substitute(full_seconds=f'{full_seconds:.2f}') if auto else
              Template(prompt['selection']['manual']).substitute(seconds=manual[1]))
-    rows = []
+    rows = [prompt['catalog']['header']]
     group_line = Template(prompt['catalog']['group'])
     card_line = Template(prompt['catalog']['card'])
     key = lambda c: (c['group'].casefold(),c['speedScore'],c['speedOrder'],c['seconds'],c['no'])
@@ -70,8 +70,9 @@ def prompt_blocks(catalog, arm, *, full_seconds, prompt, manual=None):
         rows.append(group_line.substitute(group=group))
         for c in cards:
             seconds = math.floor(c['seconds']*100+1e-7)/100
-            desc = description(c['descriptions'].get(arm,''),arm)
-            rows.append(card_line.substitute(move=move_code(c['no']),speed=c['speedScore'],seconds=f'{seconds:.2f}',
+            desc = c.get('descriptionsEn',{}).get(arm) or description(c['descriptions'].get(arm,''),arm)
+            label = f'{seconds:.2f}'.removesuffix('0')
+            rows.append(card_line.substitute(move=move_code(c['no']),speed=c['speedScore'],seconds=label,
                                              description=f'\n{desc}' if desc else ''))
     shared = Template(prompt['shared']).substitute(system=prompt['system'],catalog='\n'.join(rows))
     output = prompt['output']

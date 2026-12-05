@@ -40,7 +40,7 @@ class DanceIntegration(unittest.TestCase):
                     assert len(parts)==3 and all(set(p)=={'text'} for p in parts[:2])
                     assert parts[2]['inlineData']['mimeType']=='audio/mpeg'
                     assert '图鉴' not in parts[0]['text']
-                    assert f'{clip["no"]:03d} 号' in parts[0]['text']
+                    assert f'{clip["no"]:03d},{clip["speedScore"]}/10,' in parts[0]['text']
                     assert '"move":"010"' in parts[1]['text']
                     assert ('"heard":false' in parts[1]['text']) == auto
                     width = math.ceil(30/min(clip['seconds'],2.0))
@@ -96,7 +96,7 @@ class DanceIntegration(unittest.TestCase):
         approved=svc.library.approved()
         rejected=next(c for c in svc.library.inventory() if not c['enabled'])
         body=make_prompt(approved,'v1',full_seconds=100,prompt=self.prompt)
-        self.assertNotIn(f'{rejected["no"]:03d} 号。',body)
+        self.assertNotIn(f'\n{rejected["no"]:03d},',body)
         self.assertNotIn('offset',body)
         self.assertNotIn('骨架实测',body)
         move=dict(move=rejected['no'],end=30,hit=10,lead='脚',speed=5,name='换重步',sound='鼓点',idea='收步后接侧移')

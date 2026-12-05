@@ -1,9 +1,11 @@
 """Review state is an overlay; an in-flight request holds an explicit snapshot."""
 from functools import lru_cache
+from hashlib import sha256
 from threading import RLock
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from .contract import description, move_code
 from .storage import ASSETS, child, dump, read
 
 
@@ -36,8 +38,18 @@ class Library:
     def approved(self):
         # Research-only entries stay reviewable, but are not silently sent out.
         entries = [c for c in self.inventory() if c['enabled'] and not c['researchOnly'] and c['scope'] == 'full']
+        sidecar = self.root / 'card-details-en.json'
+        translations = read(sidecar)['translations'] if sidecar.is_file() else {}
         for c in entries:
             c['path'] = child(self.root, c['file'])
+            english = {}
+            for arm, text in c.get('descriptions',{}).items():
+                translated = translations.get(f"{move_code(c['no'])}:{arm}",{})
+                digest = sha256(description(text,arm).encode()).hexdigest()
+                if translated.get('sha256') == digest and translated.get('text'):
+                    english[arm] = translated['text']
+            if english:
+                c['descriptionsEn'] = english
         return entries
 
     def change(self, no, enabled):

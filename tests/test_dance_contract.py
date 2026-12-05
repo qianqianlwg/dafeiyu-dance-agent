@@ -170,6 +170,28 @@ class ScoreContractTests(TestCase):
 
 
 class LibraryTests(TestCase):
+    def test_english_card_details_are_snapshotted_only_for_matching_source(self):
+        from hashlib import sha256
+        from src.dance.contract import description, prompt_blocks
+        with TemporaryDirectory() as tmp:
+            lib=Library(Path(tmp))
+            text='侧移收腕回位｜2.00 秒｜中幅度 · 整体中速｜向左侧移。'
+            dump(lib.root/'catalog.json',{'clips':[dict(no=2,id='m',take='v',scope='full',researchOnly=False,
+                file='clips/002.npz',group='流行基础',speedScore=1,speedOrder=0,seconds=2.0,descriptions={'v1':text,'choreo':text})]})
+            lib.change(2,True)
+            dump(lib.root/'card-details-en.json',{'translations':{
+                '002:v1':{'sha256':sha256(description(text,'v1').encode()).hexdigest(),'text':'Step left and return.'},
+                '002:choreo':{'sha256':'stale','text':'Never send stale translation.'}}})
+            catalog=lib.approved()
+            self.assertEqual(catalog[0]['descriptionsEn'],{'v1':'Step left and return.'})
+            self.assertEqual(catalog[0]['descriptions']['v1'],text)
+            prompt=ConfigLoader().get_agent('dance').prompt_config
+            shared,_=prompt_blocks(catalog,'v1',full_seconds=169.35,prompt=prompt)
+            self.assertIn('编号,速度,时长\n【类别：流行基础】\n002,1/10,2.0s\nStep left and return.',shared)
+            self.assertNotIn('中幅度',shared)
+            self.assertNotIn('2.00 秒',shared)
+            self.assertNotIn('侧移收腕回位',shared)
+
     def test_review_reset_disables_pending_in_subsequent_snapshots(self):
         with TemporaryDirectory() as tmp:
             root=Path(tmp); lib=Library(root)

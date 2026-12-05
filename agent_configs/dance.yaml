@@ -26,7 +26,8 @@ prompt:
   # 动作卡内容仍由过审目录实时提供；这里只管发给模型的排版。
   catalog:
     group: '【类别：$group】'
-    card: '$move 号。动作快慢：$speed/10。动作时长：$seconds 秒。$description'
+    header: '编号,速度,时长'
+    card: '$move,$speed/10,${seconds}s$description'
 
   # 本曲说明：只使用对应模式的一条。
   selection:
