@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest import TestCase, mock
 
 from src.config.loader import ConfigLoader
-from src.dance.provider import Gemini, FirstVisibleTimeout, UnknownOutcome
+from src.dance.provider import Gemini, FirstVisibleTimeout, SCORE_TOOL, ScoreSubmission, UnknownOutcome
 from src.dance.library import Library
 from src.dance.storage import dump
 
@@ -40,6 +40,36 @@ class ProviderTests(TestCase):
             {'thought':True,'text':'do not persist'},{'text':'{"ok":'}]}}]},
             {'candidates':[{'finishReason':'STOP','content':{'parts':[{'text':'true}'}]}}],
              'usageMetadata':{'promptTokenCount':10,'cachedContentTokenCount':5,'candidatesTokenCount':3}}])
+
+    def test_native_tool_continuation_preserves_the_signed_model_turn(self):
+        parts = [{'text':'原始提示词'},{'inlineData':{'mimeType':'audio/mpeg','data':'dGVzdA=='}}]
+        spec = {'type':'object','properties':{'ok':{'type':'boolean'}}}
+        call = {'functionCall':{'name':SCORE_TOOL,'args':{'ok':False},'id':'call-1'},'thoughtSignature':'opaque'}
+        corrected = {'functionCall':{'name':SCORE_TOOL,'args':{'ok':True}}}
+        responses = []
+        for part in (call,corrected):
+            response = mock.Mock(status=200)
+            response.getheader.return_value = 'text/event-stream'
+            event = {'modelVersion':'gemini-4-neon','candidates':[{'finishReason':'STOP','content':{'parts':[part]}}]}
+            response.readline.side_effect = io.BytesIO(b'data: '+json.dumps(event).encode()+b'\n\n').readline
+            responses.append(response)
+        gateway = mock.Mock()
+        gateway.getresponse.side_effect = responses
+        client = Gemini('https://model.invalid/api/v1beta','gemini-4-neon','LOW','test-only-value')
+        with mock.patch('src.dance.provider.http.client.HTTPSConnection',return_value=gateway):
+            audit = {}; saved = []
+            first = client(parts,spec,audit,lambda:None,saved.append,tool_history=())
+            result = client(parts,spec,{},lambda:None,saved.append,tool_history=first.feedback({'code':'test'}))
+        one,two = [json.loads(c.kwargs['body']) for c in gateway.request.call_args_list]
+        self.assertEqual(one['contents'],[{'role':'user','parts':parts}])
+        self.assertEqual(one['tools'][0]['functionDeclarations'][0]['parametersJsonSchema'],spec)
+        self.assertNotIn('responseJsonSchema', one['generationConfig'])
+        self.assertEqual(two['contents'][1],{'role':'model','parts':[call]})
+        self.assertEqual(two['contents'][2]['parts'][0]['functionResponse'],
+                         {'name':SCORE_TOOL,'id':'call-1','response':{'error':{'code':'test'}}})
+        self.assertEqual(result.args,{'ok':True})
+        self.assertEqual(saved,['{"ok":false}','{"ok":true}'])
+        self.assertIn('firstVisible',audit['timing']['atMs'])
 
     def test_orca_json_fence_with_false_heard_is_not_success(self):
         from src.dance.provider import parse_body
@@ -249,19 +279,24 @@ class FallbackTests(TestCase):
                              sound='鼓点',idea='换重接下句') for i in range(15)]}
         calls=[]
         refs=[]
+        histories=[]
         class Fake:
             thinking='LOW'
             def __init__(self,name,items):
                 self.model=name
                 self.responses=iter(items)
-            def __call__(self,parts,schema,audit,publish,save_text):
-                calls.append(self.model); refs.append((id(parts),id(schema)))
+            def __call__(self,parts,schema,audit,publish,save_text,*,tool_history):
+                calls.append(self.model); refs.append((id(parts),id(schema))); histories.append(tool_history)
                 audit['usageMetadata']={'promptTokenCount':16}
                 audit['httpStatus']=200
                 value=next(self.responses)
                 if isinstance(value,Exception):
                     raise value
-                save_text('saved'); return valid if value=='valid' else value
+                if value == 'short_motion':
+                    value = {**valid, 'moves':[dict(valid['moves'][0],end=2.4),*valid['moves'][1:]]}
+                args = valid if value=='valid' else value
+                part = {'functionCall':{'name':SCORE_TOOL,'id':'test-call','args':args}}
+                save_text('saved'); return ScoreSubmission(args,{'role':'model','parts':[part]},'test-call')
         with TemporaryDirectory() as tmp:
             path=Path(tmp); fixture=path/'media'; fixture.write_bytes(b'track')
             dump(path/'record.json',{'events':[]})
@@ -278,6 +313,11 @@ class FallbackTests(TestCase):
             self.assertEqual(len(set(refs)),1)
             self.assertEqual(read(path/'record.json')['requestAttempts'],len(calls))
             self.assertEqual(read(path/'record.json')['model'],calls[-1])
+            for i,r in enumerate(receipts):
+                if r['outcome']=='repair_requested':
+                    feedback = histories[i+1][1]['parts'][0]['functionResponse']
+                    self.assertEqual(feedback['response']['error'],r['validationError'])
+                    self.assertEqual(feedback['id'],'test-call')
             return result,calls,receipts
 
     def test_first_carbon_success_never_calls_fallback(self):
@@ -290,12 +330,33 @@ class FallbackTests(TestCase):
         self.assertEqual(calls,['carbon','neon']); self.assertEqual([r['outcome'] for r in receipts],['failed','accepted'])
 
     def test_fallback_chain_attempts_each_model_once(self):
-        _,calls,receipts=self.scenario([{'moves':[]}],[ValueError('HTTP 400')],['valid'])
+        _,calls,receipts=self.scenario([ValueError('空舞谱')],[ValueError('HTTP 400')],['valid'])
         self.assertEqual(calls,['carbon','neon','flash']); self.assertEqual([r['outcome'] for r in receipts],['failed','failed','accepted'])
         self.assertEqual([r['usageMetadata']['promptTokenCount'] for r in receipts],[16,16,16])
         error,calls,receipts=self.scenario([ValueError('a')],[ValueError('b')],[ValueError('c')])
         self.assertIsInstance(error,ValueError)
         self.assertEqual(calls,['carbon','neon','flash']); self.assertEqual(receipts[-1]['outcome'],'failed')
+
+    def test_short_motion_repaired_by_the_same_model(self):
+        result,calls,receipts=self.scenario(['short_motion','valid'],['valid'],['valid'])
+        self.assertEqual(calls,['carbon','carbon'])
+        self.assertEqual(result['start'],2)
+        self.assertEqual([r['outcome'] for r in receipts],['repair_requested','accepted'])
+        error=receipts[0]['validationError']
+        self.assertEqual((error['code'],error['phrase'],error['move']),('motion_does_not_fit',1,'005'))
+        self.assertEqual((error['requiredSeconds'],error['sourceSeconds']),(2.4,2.0))
+
+    def test_second_invalid_score_does_not_switch_models(self):
+        error,calls,receipts=self.scenario([{'moves':[]},'short_motion'],['valid'],['valid'])
+        self.assertIsInstance(error,ValueError)
+        self.assertEqual(calls,['carbon','carbon'])
+        self.assertEqual([r['outcome'] for r in receipts],['repair_requested','validation_failed'])
+
+    def test_unheard_audio_does_not_trigger_repair(self):
+        error,calls,receipts=self.scenario([{'heard':False,'moves':[]}],['valid'],['valid'])
+        self.assertIsInstance(error,ValueError)
+        self.assertEqual(calls,['carbon'])
+        self.assertEqual(receipts[0]['outcome'],'validation_failed')
 
     def test_only_first_visible_timeout_retries_even_though_result_is_unknown(self):
         timeout = FirstVisibleTimeout('没有可见正文')

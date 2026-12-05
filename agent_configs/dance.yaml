@@ -12,7 +12,7 @@ model:
 prompt:
   system: |
     先让舞风贴合歌曲质感，再决定脚步、重音和动作密度。音乐留白时允许动作收住，但不凭空加戏。
-    模型决定编舞内容；不负责视频审片、局部复编、回复聊天，也不要输出中间推理。
+    模型决定编舞内容；不负责视频审片或回复聊天，也不要输出中间推理。
   # 共享前缀：每首歌复用。变量：$system（上面的 system）、$catalog（本次过审动作卡）。
   shared: |-
     你是单人舞编舞。唯一的媒体附件是要听的 MP3 音乐。只从下方已审核开启的动作目录选招。
@@ -39,13 +39,14 @@ prompt:
 
   output:
     instruction: |-
-      仅返回一个 JSON 对象，含舞风 style 和 moves$selection_fields。moves 逐句按时间直接输出，不要另外的听感列表或构想。每条仅有：$move_fields。
+      仅调用一次 submit_dance_score 提交完整舞谱，不另写正文。工具参数是一个 JSON 对象，含舞风 style 和 moves$selection_fields。moves 逐句按时间直接输出，不要另外的听感列表或构想。每条仅有：$move_fields。
+      如果收到该工具的 error，只修复指出的问题及受影响的相邻句，再用同一工具提交完整舞谱。原曲选段正确时保留，已合格内容尽量不动。
     selection_fields: '，以及 heard/start/end/duration'
     example: |-
       单句示例（只说明字段格式，不指定选招或时间；实际只选本次已审目录中的编号）：
       {"move":"010","end":2.20,"hit":0.48,"lead":"右脚","speed":3,"name":"侧向换重步","sound":"低频鼓点落下，随后留出半拍。","idea":"右侧沉身换重，收脚留出转向。"}
 
-  # 输出字段的说明；舞句说明同时用于提示词与 responseJsonSchema。
+  # 输出字段的说明；舞句说明同时用于提示词与工具参数 Schema。
   # 字段类型、必填项、数值边界等校验规则仍在 Python 中。
   fields:
     selection:

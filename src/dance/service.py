@@ -1,4 +1,4 @@
-"""Track → one paid call → local validation and replay. Web and Python share this service."""
+"""Track → model score submission → local validation and replay. Web and Python share this service."""
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -183,8 +183,8 @@ class DanceService:
                 self.pending.discard(folder.name)
 
     def _compose_score(self, folder, parts, catalog, full, manual, upload):
-        attempts = [('单次编舞',self.provider)]
-        attempts.extend((f'第 {i} 次兜底',provider) for i,provider in enumerate(self.fallback_providers,1))
+        attempts = [('首次编舞',self.provider,())]
+        attempts.extend((f'第 {i} 次兜底',provider,()) for i,provider in enumerate(self.fallback_providers,1))
         response_schema = schema(manual is None,self.prompt)
         input_audit = dict(audioBytes=upload.stat().st_size,audioSha256=sha(upload),
                            audioInputMode='whole-track-base64' if manual is None else 'segment-base64',
@@ -192,7 +192,7 @@ class DanceService:
                            mediaPartOrder=[p.get('inlineData',{}).get('mimeType','text') for p in parts])
         if parts and 'text' in parts[0]:
             input_audit['sharedPrefixSha256'] = hashlib.sha256(parts[0]['text'].encode()).hexdigest()
-        for count,(label,provider) in enumerate(attempts,1):
+        for count,(label,provider,history) in enumerate(attempts,1):
             self.state(folder,'choreographing',requestAttempts=count,attemptLabel=label,
                        model=provider.model,thinkingLevel=provider.thinking)
             prefix = folder / 'receipts' / f'attempt-{count:02d}'
@@ -208,24 +208,39 @@ class DanceService:
                 atomic(folder/'response.txt',text)
 
             try:
-                response = provider(parts,response_schema,audit,publish,save_text)
-                dump(prefix.with_suffix('.answer.json'),response)  # Keep the model's original string IDs.
-                response = decode_model_score(response,catalog)
-                dump(folder/'answer.json',response)  # Local tooling and historical answers use integers.
-                validate(response,catalog,full,manual)
-                resolve_tempo(response,catalog)
+                submission = provider(parts,response_schema,audit,publish,save_text,tool_history=history)
+                raw = submission.args
+                dump(prefix.with_suffix('.answer.json'),raw)  # Keep the model's original string IDs.
+                try:
+                    response = decode_model_score(raw,catalog)
+                    dump(folder/'answer.json',response)  # Local tooling and historical answers use integers.
+                    validate(response,catalog,full,manual)
+                    resolve_tempo(response,catalog)
+                except ValueError as e:
+                    detail = str(e)[:300]
+                    error = {'code':'invalid_score', **getattr(e,'details',{}), 'message':detail}
+                    audit.update(error=True,errorDetail=detail,validationError=error,
+                                 outcome='validation_failed')
+                    if history or raw.get('heard') is False:
+                        raise
+                    # Continue the original model turn before any fallback, with a genuine tool response.
+                    attempts.insert(count,('同模型修正',provider,submission.feedback(error)))
+                    audit['outcome'] = 'repair_requested'
+                    continue
                 audit['outcome'] = 'accepted'
                 return response
             except FirstVisibleTimeout as e:
                 audit.update(error=True,outcome='first_visible_timeout',errorDetail=str(e)[:300])
-                if count==len(attempts):
+                if history or count==len(attempts):
                     raise
             except (UnknownOutcome,ConfigurationError) as e:
                 audit.update(error=True,outcome='unknown' if isinstance(e,UnknownOutcome) else 'configuration',errorDetail=str(e)[:300])
                 raise
             except (ValueError,RuntimeError) as e:
+                if audit.get('outcome') == 'validation_failed':
+                    raise
                 audit.update(error=True,outcome='failed',errorDetail=str(e)[:300])
-                if count==len(attempts):
+                if history or count==len(attempts):
                     raise
             finally:
                 audit['ended'] = now()

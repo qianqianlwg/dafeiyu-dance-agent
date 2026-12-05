@@ -14,6 +14,15 @@ FRAME=1/30
 EPS=1e-8
 
 
+class TempoFitError(ValueError):
+    def __init__(self, message, *, phrase, move, start, end, hit, length):
+        super().__init__(message)
+        self.details = dict(code='motion_does_not_fit', phrase=phrase, move=f'{move:03d}',
+                            start=start, end=end, hit=hit, requiredSeconds=round(end-start,6),
+                            sourceSeconds=round(length,6), minPlaybackRate=MIN_RATE,
+                            maxPlaybackRate=MAX_RATE)
+
+
 def _leg(t,dt,src,length,join=None,side=None):
     mean=length/dt
     if not MIN_RATE-EPS<=mean<=MAX_RATE+EPS:raise ValueError('局部速率超出 0.90–1.10 倍')
@@ -103,7 +112,9 @@ def expand(score,cat,bank,*,bounded=False,anchors=None,preview_uniform=()):
             pin=anchors.get(str(i))
             try:plan=plan_retime(previous,hit,end,offset,length,source_hit=pin,asset_end=length)
             except ValueError as exc:
-                if i not in preview_uniform:raise ValueError(message+'；'+str(exc)+'，应换切点或动作。') from exc
+                if i not in preview_uniform:
+                    raise TempoFitError(message+'；'+str(exc)+'，应换切点或动作。',
+                                        phrase=i,move=no,start=previous,end=end,hit=hit,length=length) from exc
                 # Local preview only: drop this phrase's source landmark, not the rate or source bounds.
                 leg=_leg(previous,used,offset,length-offset);rate=leg['base'];sample=offset+(hit-previous)*rate
                 plan=dict(legs=[leg],sourceStart=offset,sourceEnd=length,sourceHit=sample,hitKind='preview-relaxed',

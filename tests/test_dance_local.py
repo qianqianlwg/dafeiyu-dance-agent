@@ -31,7 +31,7 @@ class DanceIntegration(unittest.TestCase):
             class Model:
                 model = 'gemini-4-neon'
                 thinking = 'LOW'
-                def __call__(self,parts,schema,audit,publish,save_text):
+                def __call__(self,parts,schema,audit,publish,save_text,*,tool_history):
                     audio = out/'received.mp3'
                     audio.write_bytes(base64.b64decode(parts[2]['inlineData']['data']))
                     auto = 'heard' in schema['required']
@@ -50,7 +50,10 @@ class DanceIntegration(unittest.TestCase):
                                  speed=speed[i%2],name='交叉换重步',sound='鼓组保持律动',idea='收步落重，接入下一句侧移') for i in range(width)]
                     audit.update(requestedModel=self.model,returnedModel=self.model,finishReason='STOP',
                                  httpStatus=200,usageMetadata={'promptTokenCount':100})
-                    return ({'heard':True,'start':3,'end':33,'duration':30} if auto else {}) | {'style':'Hip-hop','moves':rows}
+                    from src.dance.provider import ScoreSubmission
+                    assert not tool_history
+                    args = ({'heard':True,'start':3,'end':33,'duration':30} if auto else {}) | {'style':'Hip-hop','moves':rows}
+                    return ScoreSubmission(args,{})
             svc.provider = Model()
             for mode in ({},{'start':4,'seconds':30,'card':'choreo'}):
                 j = svc.compose(track['id'],**mode)

@@ -1,11 +1,28 @@
-"""Single native Gemini SSE call. No retries, redirects, tool calls, or credential persistence."""
+"""Single native Gemini SSE call. No retries, redirects, dynamic tool execution, or credential persistence."""
 import base64
 import http.client
 import io
 import json
 import re
 import time
+from dataclasses import dataclass
 from urllib.parse import quote, urlsplit
+
+
+SCORE_TOOL = 'submit_dance_score'
+
+
+@dataclass(frozen=True)
+class ScoreSubmission:
+    args: dict
+    model_content: dict
+    call_id: str | None = None
+
+    def feedback(self, error):
+        result = {'name':SCORE_TOOL, 'response':{'error':error}}
+        if self.call_id is not None:
+            result['id'] = self.call_id
+        return self.model_content, {'role':'user','parts':[{'functionResponse':result}]}
 
 
 class UnknownOutcome(RuntimeError):
@@ -76,7 +93,7 @@ class Gemini:
         self.temperature, self.timeout = temperature, timeout
         self.first_visible_timeout = first_visible_timeout
 
-    def __call__(self, parts, schema, audit, publish, save_text):
+    def __call__(self, parts, schema, audit, publish, save_text, *, tool_history=None):
         if not self.key:
             raise ConfigurationError('未配置 ORCA_GEMINI_API_KEY；未发送请求')
         start = time.monotonic()
@@ -87,17 +104,24 @@ class Gemini:
             if name not in marks:
                 marks[name] = round(((time.monotonic() if at is None else at)-start)*1000, 3)
                 publish()
-        generation = dict(temperature=self.temperature, thinkingConfig={'thinkingLevel': self.thinking},
-                          responseMimeType='application/json', responseJsonSchema=schema)
+        generation = dict(temperature=self.temperature, thinkingConfig={'thinkingLevel': self.thinking})
+        request = {'contents':[{'role':'user','parts':parts}], 'generationConfig':generation}
+        use_tool = tool_history is not None
+        if use_tool:
+            request['contents'].extend(tool_history)
+            request['tools'] = [{'functionDeclarations':[{'name':SCORE_TOOL,'parametersJsonSchema':schema}]}]
+            request['toolConfig'] = {'functionCallingConfig':{'mode':'ANY','allowedFunctionNames':[SCORE_TOOL]}}
+            audit['responseFormat'] = 'function_call'
+        else:
+            generation.update(responseMimeType='application/json', responseJsonSchema=schema)
         path = self.endpoint.path.rstrip('/')+'/models/'+quote(self.model,safe='')+':streamGenerateContent?alt=sse'
         audit.update(requestedModel=self.model, generationConfig={'temperature':self.temperature,
                      'thinkingConfig':generation['thinkingConfig']})
         mark('attachmentsReady')
-        body = json.dumps({'contents': [{'role':'user','parts':parts}], 'generationConfig':generation},
-                          ensure_ascii=False,separators=(',',':')).encode()
+        body = json.dumps(request, ensure_ascii=False,separators=(',',':')).encode()
         audit['requestBytes'] = len(body); mark('jsonReady')
         connection = http.client.HTTPSConnection(self.endpoint.hostname,self.endpoint.port,timeout=self.timeout)
-        sent = False; texts = []; finish = None; version = None; done = False
+        sent = False; texts = []; model_parts = []; finish = None; version = None; done = False
         response = deadline = None
 
         def check_deadline(at=None):
@@ -165,15 +189,22 @@ class Gemini:
                     finish = c.get('finishReason') or finish
                     audit['finishReason'] = finish
                     for part in c.get('content',{}).get('parts',[]):
-                        if not part.get('thought') and part.get('text'):
-                            text = part['text']
+                        if use_tool:
+                            model_parts.append(part)  # Replay exactly, including any opaque thought signature.
+                        if part.get('thought'):
+                            continue
+                        text = part.get('text')
+                        call = part.get('functionCall')
+                        if text:
                             texts.append(text)
-                            if text.strip() and deadline is not None:
+                        visible = (use_tool and isinstance(call,dict) and call.get('name') == SCORE_TOOL
+                                   and isinstance(call.get('args'),dict)) if use_tool else bool(text and text.strip())
+                        if visible:
+                            if deadline is not None:
                                 deadline = None
                                 sock.settimeout(self.timeout)
                                 mark('firstVisible',received)
-                            if 'firstVisible' in marks:
-                                marks['lastVisible'] = round((received-start)*1000,3)
+                            marks['lastVisible'] = round((received-start)*1000,3)
             while line := response.readline(16*1024*1024):
                 check_deadline()
                 mark('firstStreamLine')
@@ -189,6 +220,19 @@ class Gemini:
                 raise UnknownOutcome('数据流未给出结束状态；不自动重试')
             if version != self.model or finish != 'STOP':
                 raise ValueError(f'返回模型或结束状态不符合配置：{version} / {finish}')
+            if use_tool:
+                calls = [p['functionCall'] for p in model_parts if 'functionCall' in p and not p.get('thought')]
+                if len(calls)!=1 or not isinstance(calls[0],dict) or calls[0].get('name')!=SCORE_TOOL:
+                    raise ValueError('模型没有返回唯一的 submit_dance_score 工具调用')
+                call = calls[0]
+                args = call.get('args',{})
+                if not isinstance(args,dict):
+                    raise ValueError('舞谱工具调用参数不是 JSON 对象')
+                if self.key in json.dumps(model_parts,ensure_ascii=False):
+                    raise ValueError('模型返回包含配置凭据，不保存')
+                texts[:] = [json.dumps(args,ensure_ascii=False,separators=(',',':'))]
+                mark('parsed')
+                return ScoreSubmission(args,{'role':'model','parts':model_parts},call.get('id'))
             text = ''.join(texts)
             if self.key in text:
                 raise ValueError('返回正文包含配置凭据，不保存')
