@@ -41,6 +41,7 @@ prompt:
     instruction: |-
       仅调用一次 submit_dance_score 提交完整舞谱，不另写正文。工具参数是一个 JSON 对象，含舞风 style 和 moves$selection_fields。moves 逐句按时间直接输出，不要另外的听感列表或构想。每条仅有：$move_fields。
       如果收到该工具的 error，只修复指出的问题及受影响的相邻句，再用同一工具提交完整舞谱。原曲选段正确时保留，已合格内容尽量不动。
+    retry_without_tool: '上一轮未提交有效的舞谱工具调用: $error。请只调用 submit_dance_score 一次, 把完整舞谱放进工具参数, 不另写正文。'
     selection_fields: '，以及 heard/start/end'
     example: |-
       单句示例（只说明字段格式，不指定选招或时间；实际只选本次已审目录中的编号）：

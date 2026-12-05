@@ -8,7 +8,8 @@ from pathlib import Path
 from unittest import TestCase, mock
 
 from src.config.loader import ConfigLoader
-from src.dance.provider import Gemini, FirstVisibleTimeout, SCORE_TOOL, ScoreSubmission, UnknownOutcome
+from src.dance.provider import (ConnectionFailed, FirstVisibleTimeout, Gemini, ModelOutputError,
+                                SCORE_TOOL, ScoreSubmission, UnknownOutcome)
 from src.dance.library import Library
 from src.dance.storage import dump
 
@@ -92,7 +93,7 @@ class ProviderTests(TestCase):
                 with mock.patch('src.dance.provider.http.client.HTTPSConnection',return_value=gateway):
                     audit = {}
                     if verification is None:
-                        with self.assertRaisesRegex(ValueError,'截断、拦截'):
+                        with self.assertRaisesRegex(ValueError,'长度上限|被拦截'):
                             client([],spec,audit,lambda:None,lambda _:None,tool_history=())
                     else:
                         result = client([],spec,audit,lambda:None,lambda _:None,tool_history=())
@@ -161,6 +162,20 @@ class ProviderTests(TestCase):
         head = {'functionCall':{'name':SCORE_TOOL,'args':{},'id':'one'}}
         tail = {'functionCall':{'name':'','args':{'moves':[]},'id':'two'}}
         self.assertEqual(score_call([head,tail]),(0,head,head,False))
+
+    def test_connect_failure_is_classified_before_request_is_sent(self):
+        gateway = mock.Mock()
+        gateway.connect.side_effect = OSError('refused')
+        client = Gemini('https://model.invalid/api/v1beta','gemini-4-carbon','LOW','test-key')
+        with mock.patch('src.dance.provider.http.client.HTTPSConnection',return_value=gateway):
+            with self.assertRaises(ConnectionFailed):
+                client([],{}, {},lambda:None,lambda _:None,tool_history=())
+        gateway.request.assert_not_called()
+        gateway.connect.side_effect = None
+        gateway.request.side_effect = OSError('broken after send started')
+        with mock.patch('src.dance.provider.http.client.HTTPSConnection',return_value=gateway):
+            with self.assertRaises(UnknownOutcome):
+                client([],{}, {},lambda:None,lambda _:None,tool_history=())
 
     def test_orca_json_fence_with_false_heard_is_not_success(self):
         from src.dance.provider import parse_body
@@ -438,6 +453,12 @@ class FallbackTests(TestCase):
             self.assertEqual(read(path/'record.json')['requestAttempts'],len(calls))
             self.assertEqual(read(path/'record.json')['model'],calls[-1])
             for i,r in enumerate(receipts):
+                if r['outcome']=='tool_retry_requested':
+                    self.assertEqual(histories[i+1][0]['role'],'user')
+                    retry = histories[i+1][0]['parts'][0]
+                    self.assertEqual(set(retry),{'text'})
+                    self.assertIn('submit_dance_score',retry['text'])
+                    self.assertIn(r['errorDetail'],retry['text'])
                 if r['outcome']=='repair_requested':
                     feedback = histories[i+1][1]['parts'][0]['functionResponse']
                     self.assertEqual(feedback['response']['error'],r['validationError'])
@@ -450,16 +471,33 @@ class FallbackTests(TestCase):
         self.assertEqual(result['start'],2)
 
     def test_neon_fallback_stops_on_success(self):
-        _,calls,receipts=self.scenario([ValueError('空舞谱')],['valid'],['valid'])
-        self.assertEqual(calls,['carbon','neon']); self.assertEqual([r['outcome'] for r in receipts],['failed','accepted'])
+        _,calls,receipts=self.scenario([ConnectionFailed('建联失败')],['valid'],['valid'])
+        self.assertEqual(calls,['carbon','neon'])
+        self.assertEqual([r['outcome'] for r in receipts],['connection_failed','accepted'])
 
-    def test_fallback_chain_attempts_each_model_once(self):
-        _,calls,receipts=self.scenario([ValueError('空舞谱')],[ValueError('HTTP 400')],['valid'])
-        self.assertEqual(calls,['carbon','neon','flash']); self.assertEqual([r['outcome'] for r in receipts],['failed','failed','accepted'])
-        self.assertEqual([r['usageMetadata']['promptTokenCount'] for r in receipts],[16,16,16])
-        error,calls,receipts=self.scenario([ValueError('a')],[ValueError('b')],[ValueError('c')])
-        self.assertIsInstance(error,ValueError)
-        self.assertEqual(calls,['carbon','neon','flash']); self.assertEqual(receipts[-1]['outcome'],'failed')
+    def test_fallback_chain_is_only_for_connection_failures(self):
+        failure = ConnectionFailed('请求尚未发送')
+        _,calls,receipts=self.scenario([failure],[failure],['valid'])
+        self.assertEqual(calls,['carbon','neon','flash'])
+        self.assertEqual([r['outcome'] for r in receipts],['connection_failed','connection_failed','accepted'])
+        reason = ValueError('HTTP 400')
+        result,calls,receipts=self.scenario([reason],['valid'],['valid'])
+        self.assertIs(result,reason)
+        self.assertEqual(calls,['carbon'])
+        self.assertEqual(receipts[-1]['outcome'],'failed')
+
+    def test_no_usable_tool_call_retries_the_same_model(self):
+        missing = ModelOutputError('模型没有返回参数完整的 submit_dance_score 工具调用')
+        result,calls,receipts=self.scenario([missing,'valid'],['valid'],['valid'])
+        self.assertEqual(result['start'],2)
+        self.assertEqual(calls,['carbon','carbon'])
+        self.assertEqual([r['outcome'] for r in receipts],['tool_retry_requested','accepted'])
+        for second,outcome in ((missing,'invalid_tool_output'),
+                               (ConnectionFailed('修正轮未建联'),'connection_failed')):
+            result,calls,receipts=self.scenario([missing,second],['valid'],['valid'])
+            self.assertIs(result,second)
+            self.assertEqual(calls,['carbon','carbon'])
+            self.assertEqual(receipts[-1]['outcome'],outcome)
 
     def test_short_motion_repaired_by_the_same_model(self):
         result,calls,receipts=self.scenario(['short_motion','valid'],['valid'],['valid'])
@@ -482,16 +520,12 @@ class FallbackTests(TestCase):
         self.assertEqual(calls,['carbon'])
         self.assertEqual(receipts[0]['outcome'],'validation_failed')
 
-    def test_only_first_visible_timeout_retries_even_though_result_is_unknown(self):
+    def test_sent_request_timeout_does_not_switch_models(self):
         timeout = FirstVisibleTimeout('没有可见正文')
         result,calls,receipts=self.scenario([timeout],['valid'],['valid'])
-        self.assertEqual(calls,['carbon','neon'])
-        self.assertEqual([r['outcome'] for r in receipts],['first_visible_timeout','accepted'])
-        self.assertEqual(result['start'],2)
-        result,calls,receipts=self.scenario([timeout],[timeout],[timeout])
         self.assertIs(result,timeout)
-        self.assertEqual(calls,['carbon','neon','flash'])
-        self.assertEqual([r['outcome'] for r in receipts],['first_visible_timeout']*3)
+        self.assertEqual(calls,['carbon'])
+        self.assertEqual([r['outcome'] for r in receipts],['first_visible_timeout'])
 
     def test_unknown_and_authentication_errors_stop(self):
         from src.dance.provider import ConfigurationError

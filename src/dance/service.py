@@ -6,6 +6,7 @@ import hashlib
 from pathlib import Path
 import re
 import subprocess
+from string import Template
 from threading import RLock
 from uuid import uuid4
 
@@ -14,7 +15,8 @@ import av
 from .contract import prompt_blocks, validate
 from .io_log import AttemptLog
 from .library import Library
-from .provider import ConfigurationError, FirstVisibleTimeout, UnknownOutcome, attachment
+from .provider import (ConfigurationError, ConnectionFailed, FirstVisibleTimeout,
+                       ModelOutputError, UnknownOutcome, attachment)
 from .score_tool import score_tool
 from .storage import ASSETS, atomic, child, dump, ffmpeg, read, sha
 
@@ -241,25 +243,38 @@ class DanceService:
                                  outcome='validation_failed')
                     if history or raw.get('heard') is False:
                         raise
-                    # Continue the original model turn before any fallback, with a genuine tool response.
+                    # Continue the original model turn with a genuine tool response.
                     attempts.insert(count,('同模型修正',provider,submission.feedback(error)))
                     audit['outcome'] = 'repair_requested'
                     continue
                 audit['outcome'] = 'accepted'
                 return response
-            except FirstVisibleTimeout as e:
-                audit.update(error=True,outcome='first_visible_timeout',errorDetail=str(e)[:300])
+            except ModelOutputError as e:
+                detail = str(e)[:300]
+                audit.update(error=True,errorDetail=detail,outcome='invalid_tool_output')
+                if history:
+                    raise
+                # No valid call exists to attach a functionResponse to. Ask the same model
+                # again, with the original prompt/audio and a short correction instruction.
+                correction = Template(self.prompt['output']['retry_without_tool']).substitute(error=detail)
+                retry = ({'role':'user','parts':[{'text':correction}]},)
+                attempts.insert(count,('同模型重试工具提交',provider,retry))
+                audit['outcome'] = 'tool_retry_requested'
+                continue
+            except ConnectionFailed as e:
+                audit.update(error=True,outcome='connection_failed',errorDetail=str(e)[:300])
                 if history or count==len(attempts):
                     raise
+            except FirstVisibleTimeout as e:
+                audit.update(error=True,outcome='first_visible_timeout',errorDetail=str(e)[:300])
+                raise
             except (UnknownOutcome,ConfigurationError) as e:
                 audit.update(error=True,outcome='unknown' if isinstance(e,UnknownOutcome) else 'configuration',errorDetail=str(e)[:300])
                 raise
             except (ValueError,RuntimeError) as e:
-                if audit.get('outcome') == 'validation_failed':
-                    raise
-                audit.update(error=True,outcome='failed',errorDetail=str(e)[:300])
-                if history or count==len(attempts):
-                    raise
+                if audit.get('outcome') != 'validation_failed':
+                    audit.update(error=True,outcome='failed',errorDetail=str(e)[:300])
+                raise
             finally:
                 audit['ended'] = now()
                 log_io('attempt_finished',task=label,outcome=audit.get('outcome'),

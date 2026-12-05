@@ -35,6 +35,8 @@ def score_call(parts):
                 return i,part,joined,True
         if isinstance(args,dict):
             return i,part,part,False
+        if 'args' not in call:
+            return i,part,{**part,'functionCall':{**call,'args':{}}},False
     return None,None,None,False
 
 
@@ -56,7 +58,15 @@ class UnknownOutcome(RuntimeError):
 
 
 class FirstVisibleTimeout(UnknownOutcome):
-    """A sent request gave no visible text before the deadline; the caller may retry."""
+    """A sent request gave no score before the deadline; upstream outcome is unknown."""
+
+
+class ConnectionFailed(RuntimeError):
+    """Connection could not be established; no request was sent."""
+
+
+class ModelOutputError(ValueError):
+    """The model responded but did not submit a usable tool call."""
 
 
 class ConfigurationError(ValueError):
@@ -171,7 +181,12 @@ class Gemini:
         connection.response_class = response_class
 
         try:
-            mark('connectStart'); connection.connect(); mark('connected')
+            mark('connectStart')
+            try:
+                connection.connect()
+            except (OSError,http.client.HTTPException) as e:
+                raise ConnectionFailed('未能连接 Gemini 网关，请求尚未发送') from e
+            mark('connected')
             # Once send starts a connection failure cannot establish whether the gateway accepted the request.
             sent = True
             connection.request('POST', path, body=body, headers={'Content-Type':'application/json',
@@ -266,17 +281,19 @@ class Gemini:
                 audit.setdefault('warnings',[]).append('网关未报告实际模型')
             elif audit['modelVerification'] == 'different':
                 audit.setdefault('warnings',[]).append('网关报告的模型名与请求不同；不计为指定模型的已确认测试')
+            if finish == 'MAX_TOKENS':
+                raise ModelOutputError('模型输出达到长度上限，未提交完整舞谱，请缩短说明后重新提交')
             if finish in UNUSABLE_FINISH:
-                raise ValueError(f'模型输出被截断、拦截或工具调用异常：{finish}')
+                raise ValueError(f'模型输出被拦截：{finish}')
             if not finish and accepted_part is None:
                 if done:
-                    raise ValueError('模型请求已结束，但没有返回完整舞谱')
+                    raise ModelOutputError('模型请求已结束，但没有返回完整舞谱')
                 raise UnknownOutcome('数据流未给出结束状态且没有完整工具调用；不自动重试')
             if finish != 'STOP':
                 audit.setdefault('warnings',[]).append('网关未报告结束状态' if not finish else f'网关结束状态为 {finish}')
             if use_tool:
                 if accepted_part is None:
-                    raise ValueError('模型没有返回参数完整的 submit_dance_score 工具调用')
+                    raise ModelOutputError('模型没有返回参数完整的 submit_dance_score 工具调用')
                 call = accepted_part['functionCall']
                 args = call['args']
                 if self.key in json.dumps(model_parts,ensure_ascii=False):
