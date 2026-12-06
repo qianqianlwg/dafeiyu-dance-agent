@@ -3,7 +3,7 @@ import os
 
 from .base import BaseAgent
 from src.config import settings  # loads project-local .env
-from src.dance.provider import Gemini
+from src.dance.sdk_provider import Antigravity
 from src.dance.service import DanceService
 
 
@@ -14,8 +14,8 @@ class DanceAgent(BaseAgent):
             entry = next((m for m in provider.available_models if m.name==model_name),None)
             if provider.provider!='gemini_native' or entry is None:
                 raise ValueError('舞蹈 Agent 需要在 models.yaml 注册原生 Gemini 模型')
-            return Gemini(os.getenv(provider.base_url_env) or 'https://orca.newrank.cn/api/v1beta',
-                          entry.api_model,entry.effort.upper(),os.getenv(provider.api_key_env),config.model.temperature)
+            return Antigravity(os.getenv(provider.base_url_env) or 'https://orca.newrank.cn/api/v1beta',
+                               entry.api_model,entry.effort.upper(),os.getenv(provider.api_key_env))
 
         primary = build(config.model.model_name)
         fallbacks = [build(name) for name in config.model.fallback_model_names]

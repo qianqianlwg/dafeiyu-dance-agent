@@ -141,7 +141,7 @@ def compact_v1(text):
     return '｜'.join(part for part in (main,poses,cue) if part)
 
 
-def prompt_blocks(catalog, arm, *, full_seconds, prompt, manual=None):
+def prompt_blocks(catalog, arm, *, full_seconds, prompt, manual=None, structured=False):
     if arm not in {'v1','choreo'}:
         raise ValueError('动作卡版本无效')
     auto = manual is None
@@ -169,7 +169,7 @@ def prompt_blocks(catalog, arm, *, full_seconds, prompt, manual=None):
     shared = Template(prompt['shared']).substitute(system=prompt['system'],catalog='\n'.join(rows))
     output = prompt['output']
     move_fields = '；'.join(f"{k}（{prompt['fields']['move'][k]}）" for k in MOVE_TYPES)
-    instruction = Template(output['instruction']).substitute(move_fields=move_fields,
+    instruction = Template(output['sdk_instruction'] if structured else output['instruction']).substitute(move_fields=move_fields,
                   selection_fields=output['selection_fields'] if auto else '')
     return prompt_punctuation(shared), prompt_punctuation(f"{clock}\n\n{instruction}\n{output['example']}")
 

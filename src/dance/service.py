@@ -204,7 +204,8 @@ class DanceService:
                 raise ValueError('原曲或动作素材在排队后被替换，未提交请求')
             upload = folder/'model-audio.ogg'
             encode(self.assets,path,upload,manual=manual,full_seconds=full,profile=self.model_audio_profile)
-            shared, task = prompt_blocks(catalog,card,full_seconds=full,manual=manual,prompt=self.prompt)
+            shared, task = prompt_blocks(catalog,card,full_seconds=full,manual=manual,prompt=self.prompt,
+                                        structured=getattr(self.provider,'structured_output',False))
             atomic(folder/'prompt.txt',shared+'\n\n'+task)
             parts = [{'text':shared},{'text':task},attachment(upload,MODEL_AUDIO_MIME)]
             response = self._compose_score(folder, parts, catalog, full, manual, upload)
@@ -235,7 +236,7 @@ class DanceService:
             receipt = prefix.with_suffix('.json')
             log_path = folder / 'model-io' / (prefix.name+'.jsonl')
             log_io = AttemptLog(log_path,getattr(provider,'key',None))
-            audit = dict(submitted=now(),task=label,provider='ORCA',attempt=count,requestedModel=provider.model,
+            audit = dict(submitted=now(),task=label,provider=getattr(provider,'label','ORCA'),attempt=count,requestedModel=provider.model,
                          ioLog=log_path.relative_to(folder).as_posix(),**input_audit)
 
             def publish():
@@ -262,7 +263,12 @@ class DanceService:
                                  outcome='validation_failed')
                     if history or raw.get('heard') is False:
                         raise
-                    if submission.model_content is not None:
+                    if getattr(provider,'structured_output',False):
+                        correction = Template(self.prompt['output']['sdk_repair']).substitute(
+                            error=json.dumps(error,ensure_ascii=False), score=json.dumps(raw,ensure_ascii=False))
+                        repair = ({'role':'user','parts':[{'text':correction}]},)
+                        audit['outcome'] = 'structured_score_repair_requested'
+                    elif submission.model_content is not None:
                         # Continue the original model turn with a genuine tool response.
                         repair = submission.feedback(error)
                         audit['outcome'] = 'repair_requested'
@@ -284,7 +290,8 @@ class DanceService:
                     raise
                 # No valid call exists to attach a functionResponse to. Ask the same model
                 # again, with the original prompt/audio and a short correction instruction.
-                correction = Template(self.prompt['output']['retry_without_tool']).substitute(error=detail)
+                template = 'sdk_retry' if getattr(provider,'structured_output',False) else 'retry_without_tool'
+                correction = Template(self.prompt['output'][template]).substitute(error=detail)
                 retry = ({'role':'user','parts':[{'text':correction}]},)
                 attempts.insert(count,('同模型重试工具提交',provider,retry))
                 audit['outcome'] = 'tool_retry_requested'

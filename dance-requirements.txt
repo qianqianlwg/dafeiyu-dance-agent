@@ -9,3 +9,5 @@ langgraph>=1
 langchain-openai>=1
 langchain-anthropic>=1
 pymysql>=1
+google-antigravity==0.1.24
+jsonschema>=4.20,<5
