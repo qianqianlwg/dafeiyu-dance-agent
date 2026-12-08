@@ -23,3 +23,14 @@ wheels/
 # Dance: local licensed media and generated takes
 .venv-dance/
 /assets/
+
+# Local live-suite sessions and installed binaries
+/runtime/
+/tools/go-music-dl/bin/*.exe
+*.log
+node_modules/
+
+# Local third-party installations and credentials; keep only the dependency manifest.
+/tools/douyin-listener/*
+!/tools/douyin-listener/requirements-listener.txt
+/tools/go-music-dl/*.zip

@@ -1,0 +1,9 @@
+/* Isolated preview only. Art layer lives above the existing, unmodified stage. */
+.reef-shutter.reef-dissolve {inset:0;background:none;box-shadow:none;border:0;overflow:visible;z-index:10;opacity:0;will-change:opacity;}
+.reef-dissolve::before,.reef-dissolve::after{display:none;}
+.reef-dissolve>img{position:absolute;display:block;object-fit:fill;max-width:none;max-height:none;pointer-events:none;}
+#dissolve-demo-controls {position:fixed;z-index:40;top:12px;left:12px;display:flex;align-items:center;flex-wrap:wrap;gap:7px;padding:7px 9px;border:1px solid #ffffffad;border-radius:12px;background:#eef5fff2;color:#233a5c;font:13px/1.35 system-ui;box-shadow:0 6px 24px #182c5340;}
+#dissolve-demo-controls button{border:1px solid #c2d5ed;border-radius:7px;padding:5px 8px;background:#fff;color:#234875;cursor:pointer;}
+#dissolve-demo-controls button:disabled{opacity:.5;cursor:default;}
+@media(max-width:630px){#dissolve-demo-controls{top:4px;left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100% - 10px);}}
+#reef-edit-open,#reef-editor{display:none!important;}

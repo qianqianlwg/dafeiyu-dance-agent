@@ -1,0 +1,45 @@
+const path=require('node:path'), assert=require('node:assert/strict');
+const { chromium }=require(process.env.LIVE_PLAYWRIGHT || 'playwright-core');
+const base=process.env.LIVE_TEST_URL||'http://127.0.0.1:18792';
+(async()=>{
+const browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
+try{
+ const ctx=await browser.newContext({viewport:{width:1440,height:940}}), errors=[];
+ const studio=await ctx.newPage(); studio.on('pageerror',e=>errors.push(String(e)));studio.on('console',m=>{if(m.type()==='error')console.log('console',m.text().slice(0,180))});
+ await studio.goto(base); await studio.locator('h1').waitFor();
+ const preview=studio.frameLocator('iframe');await preview.locator('canvas').waitFor({timeout:30000});
+ assert.equal(await preview.locator('audio').count(),0);
+ const session=await (await ctx.request.get(base+'/api/session')).json();
+ const api=async (path,data)=>await (await ctx.request.post(base+'/api/'+path,{data,headers:{Origin:base,'X-Live-Key':session.token}})).json();
+ const state=async()=>await (await ctx.request.get(base+'/api/state')).json();
+ const wait=async(fn,limit=10000)=>{const end=Date.now()+limit;do{const r=await fn();if(r)return r;await new Promise(r=>setTimeout(r,180));}while(Date.now()<end);throw Error('condition timed out');};
+ await studio.screenshot({path:path.join(__dirname,'console-local.png')});
+ const out=await ctx.newPage();await out.setViewportSize({width:495,height:880});
+ out.on('pageerror',e=>errors.push(String(e)));out.on('console',m=>{if(m.type()==='error')console.log('out',m.text().slice(0,240));});
+ await out.addInitScript(()=>{const C=window.Audio;window.audioConstructed=0;window.completed=[];window.Audio=class extends C{constructor(...x){super(...x);window.audioConstructed++;window.testAudio=this;this.addEventListener('ended',()=>window.completed.push({t:this.currentTime,duration:this.duration}));}}});
+ await out.goto(base+'/output');await out.locator('#enable').waitFor({timeout:30000});await out.locator('#enable').click();
+ await wait(async()=>(await state()).output);
+ await studio.locator('#say-form button').click();
+ await out.waitForFunction(()=>document.body.dataset.mode==='speech'&&window.testAudio.currentTime>.40,{},{timeout:25000});
+ assert.equal(await out.locator('#scene > div').getAttribute('data-lip'),'aa');
+ await out.waitForFunction(()=>Number(document.querySelector('#scene > div')?.dataset.mouth)>.08);
+ console.log('TTS audio seconds',await out.evaluate(()=>testAudio.duration));
+ await out.screenshot({path:path.join(__dirname,'speech-local.png')});
+ await wait(async()=>!(await state()).current,12000);
+ const find=await api('tool',{name:'search_dances',input:{query:'Love Options'}});assert.equal(find.status,'ok');assert(find.takes.some(t=>t.take_id==='20261205T164250Z-b2044486b9'));
+ await studio.locator('#demo').click();await out.waitForFunction(()=>document.body.dataset.mode==='dance'&&window.testAudio.currentTime>.9,{},{timeout:20000});
+ const duration=await out.evaluate(()=>testAudio.duration);console.log('Dance audio seconds',duration);assert.equal(duration,33);assert.equal(await out.evaluate(()=>window.audioConstructed),1);assert.equal(await out.evaluate(()=>testAudio.playbackRate),1);
+ await out.screenshot({path:path.join(__dirname,'dance-local.png')});
+ const bad=await api('tool',{name:'request_avatar',input:{avatar_no:'999'}});assert.equal(bad.status,'unknown_avatar');
+ const good=await api('tool',{name:'request_avatar',input:{avatar_no:'001'}});assert.equal(good.status,'already_active');
+ await studio.locator('#mute').click();assert.equal((await state()).mute,true);await studio.locator('#mute').click();
+ await wait(async()=>!(await state()).current,42000);assert.equal(await out.locator('body').getAttribute('data-mode'),'idle');assert(await out.evaluate(()=>window.completed.some(row=>row.duration===33&&row.t>=32.9)));console.log('Full dance elapsed and returned to idle');
+ await studio.locator('#demo').click();await out.waitForFunction(()=>document.body.dataset.mode==='dance'&&window.testAudio.currentTime>.25,{},{timeout:18000});
+ await studio.locator('#stop').click();await wait(async()=>(await state()).hold&&await out.evaluate(()=>document.body.dataset.mode==='idle'&&testAudio.paused));
+ await studio.locator('#resume').click();
+ await studio.locator('#text').fill('大肥鱼，你好');await studio.locator('#event-form button').click();
+ await wait(async()=>{const s=await state();return !s.busy&&s.logs.some(row=>row.kind==='comment'&&row.info==='大肥鱼，你好')&&/(HTTP|回复|配置|超时)/.test(s.gateway);},53000);
+ console.log('gateway:',(await state()).gateway);
+ assert.deepEqual(errors,[]);console.log('Browser smoke passed');
+}finally{await browser.close();}
+})().catch(e=>{console.error(e);process.exitCode=1});

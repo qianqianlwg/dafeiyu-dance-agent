@@ -1,0 +1,7 @@
+{
+  "name": "bluefish-live-director",
+  "private": true,
+  "scripts": {"build": "node build-renderer.cjs"},
+  "dependencies": {"three": "0.180.0", "@pixiv/three-vrm": "3.4.4"},
+  "devDependencies": {"esbuild": "0.25.10"}
+}

@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>大肥鱼 · 观众输出</title>
+  <link rel="stylesheet" href="/ui.css">
+  <link rel="stylesheet" href="/audience.css">
+</head>
+<body class="out reef" data-mode="idle">
+  <main class="frame reef-frame" id="frame" aria-label="大肥鱼直播舞台">
+    <div class="reef-backdrop" aria-hidden="true">
+      <div class="reef-backdrop-layer"></div><div class="reef-backdrop-layer"></div>
+    </div>
+    <div id="scene" aria-label="直播角色"></div>
+    <section class="reef-player reef-glass reef-widget" data-card="player" aria-label="当前节目">
+      <span class="reef-disc" aria-hidden="true"><span>♪</span><img id="reef-cover" alt="" hidden></span>
+      <div class="reef-track">
+        <div class="reef-now"><span id="reef-status">舞台待机</span><strong id="reef-title">大肥鱼</strong></div>
+        <div class="reef-timeline"><progress id="reef-progress" value="0" max="1" aria-label="播放进度"></progress><span id="reef-time" class="reef-time" hidden></span></div>
+        <small class="reef-credit" id="stage-credit">模型：水原镜 · 非商业</small>
+      </div>
+    </section>
+    <div class="reef-sides">
+      <section class="reef-list reef-glass reef-widget" data-card="queue" aria-labelledby="reef-up-next">
+        <header><h2 id="reef-up-next">接下来跳</h2><span id="reef-count">0 首</span></header>
+        <div class="reef-viewport" id="reef-viewport" hidden><ol id="reef-queue"></ol></div>
+        <p id="reef-empty">暂无待播</p>
+      </section>
+      <section class="reef-rules reef-glass reef-widget" data-card="rules" aria-labelledby="reef-rules-title">
+        <header><h2 id="reef-rules-title">点舞规则和互动</h2></header>
+        <div class="reef-instruction"><strong>点舞规则</strong><p id="reef-rule">弹幕示例：想看日不落</p></div>
+        <div class="reef-instruction"><strong>换模型</strong><p id="reef-avatar-rule">弹幕发「换模 001」</p></div>
+        <div class="reef-instruction"><strong>互动</strong><p id="reef-interaction">直接发弹幕聊天</p></div>
+      </section>
+    </div>
+    <aside id="caption" class="stage-caption reef-caption reef-widget" data-card="caption" aria-label="口播字幕和歌词" hidden><span id="reef-caption-text"></span></aside>
+    <small class="reef-attribution" id="reef-attribution" hidden></small>
+    <div class="stage-state" id="stage-state">正在加载本机角色…</div>
+    <button class="enable primary" id="enable" hidden>启用观众输出</button>
+  </main>
+  <aside id="reef-edit-controls" class="reef-edit-controls" hidden aria-label="观众画面设置">
+    <button type="button" id="reef-edit-open">编辑直播画面</button>
+  </aside>
+  <aside class="reef-editor" id="reef-editor" hidden aria-labelledby="reef-edit-title">
+    <header class="reef-editor-top"><div><span>静音预览 · 9:16</span><h2 id="reef-edit-title">直播画面编辑</h2></div><button type="button" id="reef-edit-close">退出</button></header>
+    <div class="reef-editor-add"><select id="reef-add-type" aria-label="卡片类型"><option value="notice">公告卡</option><option value="text">自定义文字</option><option value="help">弹幕提示</option></select><button type="button" id="reef-edit-add">＋ 添加卡片</button></div>
+    <div id="reef-card-list" class="reef-card-list" aria-label="画布组件"></div>
+    <form id="reef-edit-form">
+      <header><h3 id="reef-selected-title">组件设置</h3><label class="reef-show-toggle"><input name="visible" type="checkbox">显示</label></header>
+      <div class="reef-positions">
+        <label>左侧 % <input name="x" type="number" min="0" max="78" step="1" required></label>
+        <label>顶部 % <input name="y" type="number" min="0" max="92" step="1" required></label>
+        <label>宽度 % <input name="w" type="number" min="22" max="100" step="1" required></label>
+        <label>字号 % <input name="font" type="number" min="70" max="170" step="1" required></label>
+        <label>不透明度 % <input name="opacity" type="number" min="30" max="100" step="1" required></label>
+        <label>配色 <select name="theme"><option value="pearl">灰白磨砂</option><option value="ink">深海蓝</option><option value="rose">暖粉</option></select></label>
+      </div>
+      <section id="reef-rules-fields" class="reef-editor-copy" hidden>
+        <label>卡片标题 <input name="ruleTitle" maxlength="16"></label>
+        <label>点舞说明 <textarea name="dance" maxlength="90" rows="2"></textarea></label>
+        <label>换模型说明 <textarea name="avatar" maxlength="90" rows="2"></textarea></label>
+        <label>默认互动说明 <textarea name="interaction" maxlength="90" rows="2"></textarea></label>
+      </section>
+      <section id="reef-text-fields" class="reef-editor-copy" hidden>
+        <label>卡片标题 <input name="title" maxlength="24"></label>
+        <label>内容 <textarea name="text" maxlength="140" rows="3"></textarea></label>
+        <button type="button" id="reef-edit-delete">删除这张卡片</button>
+      </section>
+      <p id="reef-edit-message" role="status"></p>
+      <footer><button type="button" id="reef-edit-reset">恢复默认</button><button type="submit" class="primary" id="reef-edit-save">保存并应用</button></footer>
+    </form>
+  </aside>
+  <script src="/audience.js" defer></script>
+  <script type="module" src="/output.js"></script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+node_modules/
+.env
+/data/
+/voices/
+/tests/*-local.png
+*.log
+
+# Local artwork, visual captures, and model/media assets.
+/web/*.webp
+/previews/dissolve/*.webp
+/previews/dissolve/*.jpg
+/previews/dissolve/*.png
+/previews/dissolve/frames.json
+/previews/dissolve/marks.json
+/tests/*.png
