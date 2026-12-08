@@ -96,10 +96,13 @@ class AntigravityDanceTest(TestCase):
             self.assertIn('motion_does_not_fit',repair)
             self.assertIn('"move": "005"',repair)
 
-    def test_defaults_to_sdk_in_dance_agent(self):
+    def test_legacy_mode_uses_sdk_in_dance_agent(self):
+        import os
+        from unittest.mock import patch
         from src.agents.dance_agent import DanceAgent
         loader=ConfigLoader(); config=loader.get_agent('dance')
-        agent=DanceAgent.from_config(config,loader.get_model_provider(config.model.provider))
+        with patch.dict(os.environ, {'DANCE_INPUT_MODE': ''}):
+            agent=DanceAgent.from_config(config,loader.get_model_provider(config.model.provider))
         try:
             self.assertIsInstance(agent.dance.provider,Antigravity)
             self.assertTrue(all(isinstance(p,Antigravity) for p in agent.dance.fallback_providers))

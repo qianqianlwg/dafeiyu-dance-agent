@@ -137,6 +137,24 @@ class DanceIntegration(unittest.TestCase):
         self.assertNotIn('用歌词换段',manual)
         self.assertEqual(set(schema(True,self.prompt)['properties']),{'heard','start','end','style','moves'})
 
+    def test_first_climax_validates_lead_in_and_outro_with_track_limits(self):
+        from src.dance.contract import validate_climax_window
+        pick=dict(start=25,end=85,climaxStart=40,climaxEnd=70,selectionReason='第一段清晰抬升')
+        validate_climax_window(pick,150)
+        with self.assertRaisesRegex(ValueError,'前留'):
+            validate_climax_window({**pick,'start':35},150)
+        # At the start of the track only six seconds of lead-in are possible.
+        validate_climax_window({**pick,'start':0,'end':53,'climaxStart':6,'climaxEnd':38},150)
+        with self.assertRaisesRegex(ValueError,'前留'):
+            validate_climax_window({**pick,'start':2,'end':53,'climaxStart':6,'climaxEnd':38},150)
+        # A climax longer than the cap still keeps its entrance.
+        validate_climax_window({**pick,'start':20,'end':80,'climaxStart':35,'climaxEnd':115},150)
+        with self.assertRaisesRegex(ValueError,'入口'):
+            validate_climax_window({**pick,'start':50,'end':110,'climaxStart':35,'climaxEnd':115},150)
+        # A 54-second climax retains all its music even if both margins cannot fit.
+        validate_climax_window({**pick,'start':30,'end':90,'climaxStart':33,'climaxEnd':87},150)
+        validate_climax_window({**pick,'climaxStart':None,'climaxEnd':None},150)
+
     def test_snapshot_policy_and_rejected_motion(self):
         svc=DanceService(None,prompt=self.prompt)
         approved=svc.library.approved()

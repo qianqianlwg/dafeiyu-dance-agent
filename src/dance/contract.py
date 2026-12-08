@@ -6,6 +6,17 @@ from string import Template
 
 SELECTION_TYPES = {'heard':'boolean','start':'integer','end':'integer'}
 SCORE_TYPES = {'style':'string','moves':'array'}
+MIN_SEGMENT_SECONDS = 30
+MAX_SEGMENT_SECONDS = 60
+FIRST_CLIMAX_FIELDS = ('climaxStart','climaxEnd','selectionReason')
+FIRST_CLIMAX_RULE = (
+    '从原曲开头按顺序找第一段完整、明显的高潮，不选全曲最响的峰值，也不跳到后来重复或升调的副歌。'
+    '高潮是一段持续的抬升，要有进入和收束；结合人声、伴奏、节奏和重复结构判断，别把孤立重拍或每个副歌都算高潮。'
+    '从高潮开始前10–20秒起步，到高潮结束后10–20秒结束，两边优先约15秒，再就近选完整乐句的整秒切点。'
+    '总长30–60整秒，原曲 start/end 都是整秒。若只放不下前后留量，先缩短留量，保留第一段高潮。若高潮本身跨过60秒，或没有任何60秒整秒区间能完整容纳它，就围绕它的入口选段，至少包括入口和后续高潮主体，并解释为何不能完整容纳；不把它改报成别的高潮。'
+    '若全曲没有可辨认的完整高潮，按第一个有清楚起伏的完整乐段取段，并说明证据不足，不编造高潮。'
+)
+
 MOVE_TYPES = {'move':'string','end':'number','hit':'number','lead':'string',
               'speed':'integer','name':'string','sound':'string','idea':'string'}
 
@@ -67,7 +78,7 @@ def normalized_speed(value):
     return None
 
 
-def decode_model_score(answer, catalog, *, manual=None, warnings=None):
+def decode_model_score(answer, catalog, *, manual=None, warnings=None, selection_flag='heard', first_climax=False):
     """Normalize the model output before the existing playback safety checks."""
     if isinstance(answer,dict) and answer.get('heard') is False:
         raise ValueError('模型报告未听到原曲（heard=false），没有可用舞谱')
@@ -81,7 +92,10 @@ def decode_model_score(answer, catalog, *, manual=None, warnings=None):
     else:
         start,end = (answer.get(k) for k in ('start','end'))
         target = end-start if type(start) is int and type(end) is int else None
-        result.update(heard=answer.get('heard'),start=start,end=end,duration=target)
+        result.update({selection_flag:answer.get(selection_flag)},start=start,end=end,duration=target)
+        if first_climax:
+            result.update(climaxStart=answer.get('climaxStart'),climaxEnd=answer.get('climaxEnd'),
+                          selectionReason=display_text(answer.get('selectionReason'),500))
     rows = result['moves']; previous = 0.; frame_fixes = 0; default_speeds = 0
     for i,row in enumerate(answer['moves'],1):
         code = row.get('move') if isinstance(row,dict) else None
@@ -194,18 +208,53 @@ def coverage_error(answer, duration):
     return None
 
 
-def validate(answer, catalog, full_seconds, manual=None, *, require_full_coverage=True):
+def validate_climax_window(answer, full_seconds, *, max_seconds=MAX_SEGMENT_SECONDS):
+    a,b=answer['climaxStart'],answer['climaxEnd']
+    if not answer['selectionReason']:
+        raise ValueError('需要说明第一段高潮的依据，或说明为什么无法确认高潮')
+    if a is None and b is None:
+        return
+    start,end=answer['start'],answer['end']
+    if not all(finite_seconds(x) for x in (a,b)) or not 0<=a<b<=full_seconds:
+        raise ValueError('高潮起止必须是原曲绝对秒；无法辨认时两个值都填 null')
+    if math.ceil(b)-math.floor(a)>max_seconds:
+        if not start<=a<end or end-start!=max_seconds or a-start>20:
+            raise ValueError(f'第一段高潮超过可完整容纳的 {max_seconds} 秒，请选满 {max_seconds} 整秒，包含它的入口，前留不超过 20 秒')
+        return
+    if not start<=a<b<=end:
+        raise ValueError('选段须完整包含第一段高潮；总长放不下时先缩短前后留量')
+    # Require both handles when possible. If constrained by the track or the
+    # length limits, accept edits near the best achievable total deviation.
+    def penalty(head,tail):
+        return sum(max(0,10-x,x-20) for x in (head,tail))
+    options=[]
+    for l in range(max(0,math.ceil(b)-max_seconds),math.floor(a)+1):
+        lo=max(math.ceil(b),l+MIN_SEGMENT_SECONDS)
+        hi=min(math.floor(full_seconds),l+max_seconds)
+        if lo<=hi:
+            r=max(lo,min(hi,round(b+15)))
+            options.append(penalty(a-l,r-b))
+    p=penalty(a-start,end-b)
+    if p>min(options)+1e-8:
+        raise ValueError(f'你标的第一段高潮是 {a}–{b} 秒，但前留 {a-start:g} 秒、后留 {end-b:g} 秒；请在曲长和总长允许时让两边各留 10–20 秒，并同步调整片内舞谱。')
+
+
+def validate(answer, catalog, full_seconds, manual=None, *, require_full_coverage=True, selection_flag='heard', first_climax=False, max_seconds=MAX_SEGMENT_SECONDS):
     auto = manual is None
     if auto and isinstance(answer,dict) and answer.get('heard') is False:
         raise ValueError('模型报告未听到原曲（heard=false），没有可用舞谱')
-    required = set(SCORE_TYPES) | (set(SELECTION_TYPES) | {'duration'} if auto else set())
+    required = set(SCORE_TYPES) | ({selection_flag,'start','end','duration'} if auto else set())
+    if auto and first_climax:
+        required.update(FIRST_CLIMAX_FIELDS)
     if not isinstance(answer,dict) or set(answer) != required:
         raise ValueError('没有返回符合约定的舞谱 JSON')
     if auto:
         start, end, duration = (answer[k] for k in ('start','end','duration'))
-        if (answer['heard'] is not True or any(type(x) is not int for x in (start,end,duration))
-                or not 30 <= duration <= 60 or end-start != duration or not 0 <= start < end <= full_seconds):
-            raise ValueError('选段必须为原曲范围内的连续 30–60 整秒')
+        if (answer[selection_flag] is not True or any(type(x) is not int for x in (start,end,duration))
+                or not MIN_SEGMENT_SECONDS <= duration <= max_seconds or end-start != duration or not 0 <= start < end <= full_seconds):
+            raise ValueError(f'选段必须为原曲范围内的连续 {MIN_SEGMENT_SECONDS}–{max_seconds} 整秒')
+        if first_climax:
+            validate_climax_window(answer,full_seconds,max_seconds=max_seconds)
     else:
         start,duration = manual
     if not isinstance(answer['style'],str) or not answer['style'].strip() or len(answer['style'])>100:

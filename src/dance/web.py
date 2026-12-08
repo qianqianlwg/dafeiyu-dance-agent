@@ -1,5 +1,8 @@
 """Loopback-only HTTP surface. Assets, saved answers and credentials are not a generic static mount."""
 from functools import lru_cache
+from contextlib import asynccontextmanager
+import os
+from typing import Literal
 import hmac
 from pathlib import Path
 import re
@@ -116,8 +119,13 @@ def session():
         count=len(s.library.approved())
     except FileNotFoundError:
         count=0
-    return JSONResponse(dict(token=TOKEN,tracks=s.tracks(),model=s.provider.model,thinking=s.provider.thinking,
-                             configured=bool(s.provider.key),approvedCount=count),headers={'Cache-Control':'no-store'})
+    provider = s.active_provider()
+    return JSONResponse(dict(token=TOKEN,tracks=s.tracks(),model=provider.model,thinking=provider.thinking,
+                             channel=getattr(provider,'label','ORCA'),
+                             timelineRequired=hasattr(provider,'timeline'),
+                               musicAnalysisVersion='B版·鼓贝斯V3' if hasattr(provider,'prepare_timeline') else None,
+                             streamOpenTimeoutSeconds=getattr(provider,'first_timeout',None),
+                             configured=bool(provider.key),approvedCount=count),headers={'Cache-Control':'no-store'})
 
 
 @router.get('/api/dance/status/{job_id}')
@@ -134,6 +142,7 @@ class Dispatch(BaseModel):
     start: StrictInt | None = None
     seconds: StrictInt | None = None
     card: str = 'v1'
+    reasoning_effort: Literal['low','medium','high'] | None = None
 
 
 @router.post('/api/dance/compose',status_code=202,dependencies=[Depends(write_guard)])
@@ -221,5 +230,16 @@ def music_route(route: str, request: Request):
     return relay(route, request)
 
 
-app = FastAPI(title='Agent Dance · 本机调度台',docs_url=None,redoc_url=None,openapi_url=None)
+@asynccontextmanager
+async def lifespan(app):
+    # The regular web service preheats in the background; QA and non-timeline
+    # services do not allocate a GPU worker on startup.
+    from src.config import settings  # loads the same project .env used by DanceAgent
+    if os.getenv('DANCE_INPUT_MODE')=='bb-timeline' and os.getenv('DANCE_PORT','18790')=='18790':
+        from .music_resident import prewarm_in_background
+        prewarm_in_background()
+    yield
+
+
+app = FastAPI(title='Agent Dance · 本机调度台',docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
 app.include_router(router)

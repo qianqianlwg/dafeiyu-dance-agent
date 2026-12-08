@@ -10,6 +10,20 @@ from src.dance.service import DanceService
 class DanceAgent(BaseAgent):
     @classmethod
     def from_config(cls, config, provider):
+        if os.getenv('DANCE_INPUT_MODE')=='bb-timeline':
+            from src.dance.channel import DanceChannels
+            from src.dance.storage import ASSETS
+            from src.dance.text_provider import BBMusicText
+            model = 'gpt-6.2-sol'
+            effort = os.getenv('BB_DANCE_REASONING_EFFORT') or 'low'
+            primary = BBMusicText(os.getenv('APIPATHS_DANCE_API_KEY'), model, effort, label='APIPaths',
+                                  base_url='https://apipaths.com/v1')
+            fallback = BBMusicText(os.getenv('ORCA_DANCE_API_KEY'), model, effort, label='ORCA',
+                                   base_url='https://orca.newrank.cn/api/v1')
+            channels = DanceChannels(primary, fallback, ASSETS/'dance-channel-state-apipaths.json')
+            agent = cls(config=config, llm=None, tools=[])
+            agent.dance = DanceService(primary, prompt=config.prompt_config, channels=channels)
+            return agent
         def build(model_name):
             entry = next((m for m in provider.available_models if m.name==model_name),None)
             if provider.provider!='gemini_native' or entry is None:
