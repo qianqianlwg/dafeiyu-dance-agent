@@ -205,5 +205,21 @@ def request_receipts(job_id: str):
     return {'requests':requests,'partial':False}
 
 
+@router.get('/music')
+def music_page():
+    return file(PROJECT/'web/music', 'index.html')
+
+
+@router.get('/music/ui.js')
+def music_script():
+    return file(PROJECT/'web/music', 'ui.js')
+
+
+@router.get('/music/{route:path}')
+def music_route(route: str, request: Request):
+    from .music_gateway import relay
+    return relay(route, request)
+
+
 app = FastAPI(title='Agent Dance · 本机调度台',docs_url=None,redoc_url=None,openapi_url=None)
 app.include_router(router)
