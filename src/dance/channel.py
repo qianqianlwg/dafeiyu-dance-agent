@@ -1,26 +1,14 @@
-"""Persist the preferred choreography channel across scheduler restarts."""
-from threading import RLock
-from .storage import dump, read
+"""Per-song retry order for text choreography."""
+from dataclasses import dataclass
 
 
+@dataclass(frozen=True)
 class DanceChannels:
-    def __init__(self, primary, fallback, path):
-        self.primary, self.fallback, self.path = primary, fallback, path
-        self.lock = RLock()
-        self.failures = 0
-        if path.is_file():
-            self.failures = read(path)['consecutivePrimaryFailures']
+    primary: object
+    fallback: object
 
     def active(self):
-        with self.lock:
-            return self.fallback if self.failures >= 5 else self.primary
+        return self.primary
 
-    def observe(self, provider, *, failed):
-        with self.lock:
-            if provider is not self.primary or self.failures >= 5:
-                return {}
-            n = self.failures + 1 if failed else 0
-            if n != self.failures:
-                dump(self.path, {'consecutivePrimaryFailures': n})
-                self.failures = n
-            return {'consecutivePrimaryFailures': n, 'promotedFallback': n >= 5}
+    def retry_after(self, attempt):
+        return {1: self.primary, 2: self.fallback}.get(attempt)

@@ -126,6 +126,9 @@ def session():
                              timelineRequired=hasattr(provider,'timeline'),
                                musicAnalysisVersion=VOCAL_ACCOMPANIMENT_LABEL if hasattr(provider,'prepare_timeline') else None,
                              streamOpenTimeoutSeconds=getattr(provider,'first_timeout',None),
+                             firstTokenTimeoutSeconds=getattr(provider,'first_token_timeout',None),
+                             fallbackChannel=getattr(s.channels.fallback,'label',None) if s.channels else None,
+                             fallbackModel=s.channels.fallback.model if s.channels else None,
                              configured=bool(provider.key),approvedCount=count),headers={'Cache-Control':'no-store'})
 
 

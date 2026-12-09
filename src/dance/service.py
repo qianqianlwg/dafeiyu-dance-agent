@@ -25,6 +25,13 @@ from .storage import ASSETS, atomic, child, dump, ffmpeg, read, sha
 from .audio_source import LIBRARY_AUDIO as AUDIO
 from .stem_timeline import PREFIX_SECONDS
 
+LIVE_RETRY_MESSAGE = '显卡负载过高，请重试'
+
+
+class RetryBudgetExhausted(RuntimeError):
+    pass
+
+
 TERMINAL = {'ready','failed','unknown','interrupted','trial-draft'}
 MODEL_AUDIO_BYTES = 100_000
 MODEL_AUDIO_MIME = 'audio/ogg'
@@ -266,6 +273,9 @@ class DanceService:
             self._bake(folder,path,catalog,response,full,manual)
         except UnknownOutcome as e:
             self.state(folder,'unknown',error=str(e))
+        except RetryBudgetExhausted as e:
+            self.state(folder,'failed',error=str(e)[:300],failureCode='model_retries_exhausted',
+                       publicMessage=LIVE_RETRY_MESSAGE)
         except Exception as e:
             self.state(folder,'failed',error=str(e)[:300] if isinstance(e,(ValueError,RuntimeError)) else type(e).__name__)
         finally:
@@ -286,15 +296,18 @@ class DanceService:
                            mediaPartOrder=[p.get('inlineData',{}).get('mimeType','text') for p in parts])
         if parts and 'text' in parts[0]:
             input_audit['sharedPrefixSha256'] = hashlib.sha256(parts[0]['text'].encode()).hexdigest()
-        fallback_used = False
-        primary_retry = False
-        fallback_open_retry = False
+        def retry(count, provider, history, label, error):
+            if self.channels:
+                target = self.channels.retry_after(count)
+                if target is None:
+                    raise RetryBudgetExhausted(str(error)) from error
+                if target is self.channels.fallback:
+                    label = '兜底修正' if history else '兜底编舞'
+            else:
+                target = provider
+            attempts.insert(count, (label, target, history))
+
         for count,(label,provider,history) in enumerate(attempts,1):
-            if self.channels and provider is self.channels.primary and self.active_provider() is self.channels.fallback:
-                provider = self.channels.fallback
-                label = '切换后编舞' if not history else '切换后修正'
-            if self.channels and provider is self.channels.fallback:
-                fallback_used = True
             self.state(folder,'choreographing',requestAttempts=count,attemptLabel=label,
                        model=provider.model,thinkingLevel=effort.upper() if effort else provider.thinking,
                        channel=getattr(provider,'label','ORCA'))
@@ -319,10 +332,6 @@ class DanceService:
             try:
                 submission = provider(parts,tool.args_schema,audit,publish,save_text,tool_history=history,log_io=log_io,
                                       **({'reasoning_effort': effort} if effort else {}))
-                if self.channels:
-                    audit.update(self.channels.observe(provider, failed=False))
-                    primary_retry = False
-                    fallback_open_retry = False
                 raw = submission.args
                 dump(prefix.with_suffix('.answer.json'),raw)  # Keep the model's original string IDs.
                 try:
@@ -332,6 +341,8 @@ class DanceService:
                     error = {'code':'invalid_score', **getattr(e,'details',{}), 'message':detail}
                     audit.update(error=True,errorDetail=detail,validationError=error,
                                  outcome='validation_failed')
+                    if self.channels and self.channels.retry_after(count) is None:
+                        raise RetryBudgetExhausted(detail) from e
                     if history or raw.get('heard') is False:
                         raise
                     if getattr(provider,'structured_output',False):
@@ -352,7 +363,7 @@ class DanceService:
                         repair = ({'role':'model','parts':[{'text':json.dumps(raw,ensure_ascii=False)}]},
                                   {'role':'user','parts':[{'text':correction}]})
                         audit['outcome'] = 'text_score_repair_requested'
-                    attempts.insert(count,('同模型修正',provider,repair))
+                    retry(count, provider, repair, '同模型修正', e)
                     continue
                 audit['outcome'] = 'accepted'
                 return response
@@ -360,40 +371,23 @@ class DanceService:
                 audit.update(error=True, outcome=e.outcome, errorDetail=str(e)[:300])
                 if not self.channels:
                     raise
-                if provider is self.channels.fallback:
-                    if e.outcome != 'first_visible_timeout' or fallback_open_retry:
-                        raise
-                    fallback_open_retry = True
-                    attempts.insert(count, (f"{getattr(provider, 'label', 'ORCA')} 开流超时重试", provider, history))
-                    continue
-                if provider is not self.channels.primary:
-                    raise
-                audit.update(self.channels.observe(provider, failed=True))
-                if not primary_retry and self.active_provider() is provider:
-                    primary_retry = True
-                    attempts.insert(count, ('主渠道重试', provider, history))
-                elif not fallback_used:
-                    attempts.insert(count, ('兜底编舞' if not history else '兜底修正', self.channels.fallback, history))
-                else:
-                    raise
+                retry(count, provider, history, '主渠道重试', e)
             except ChannelRefusal as e:
                 audit.update(error=True, outcome='provider_refusal', errorDetail=str(e)[:300])
                 raise
             except ModelOutputError as e:
-                if self.channels:
-                    audit.update(self.channels.observe(provider, failed=False))
-                    primary_retry = False
-                    fallback_open_retry = False
                 detail = str(e)[:300]
                 audit.update(error=True,errorDetail=detail,outcome='invalid_tool_output')
+                if self.channels and self.channels.retry_after(count) is None:
+                    raise RetryBudgetExhausted(detail) from e
                 if history:
                     raise
                 # No valid call exists to attach a functionResponse to. Ask the same model
                 # again, with the original prompt/audio and a short correction instruction.
                 template = 'sdk_retry' if getattr(provider,'structured_output',False) else 'retry_without_tool'
                 correction = Template(self.prompt['output'][template]).substitute(error=detail)
-                retry = ({'role':'user','parts':[{'text':correction}]},)
-                attempts.insert(count,('同模型重试工具提交',provider,retry))
+                feedback = ({'role':'user','parts':[{'text':correction}]},)
+                retry(count, provider, feedback, '同模型重试工具提交', e)
                 audit['outcome'] = 'tool_retry_requested'
                 continue
             except ConnectionFailed as e:
@@ -405,6 +399,8 @@ class DanceService:
                 raise
             except (UnknownOutcome,ConfigurationError) as e:
                 audit.update(error=True,outcome='unknown' if isinstance(e,UnknownOutcome) else 'configuration',errorDetail=str(e)[:300])
+                raise
+            except RetryBudgetExhausted:
                 raise
             except (ValueError,RuntimeError) as e:
                 if audit.get('outcome') != 'validation_failed':

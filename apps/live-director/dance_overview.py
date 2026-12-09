@@ -21,7 +21,7 @@ CONFIG_SECONDS = 75
 TERMINAL = TERMINAL | {'trial-draft'}
 REPAIR = {'validation_failed', 'repair_requested', 'structured_score_repair_requested',
           'text_score_repair_requested', 'tool_retry_requested', 'structured_retry_requested', 'invalid_tool_output'}
-TIMEOUT = {'first_visible_timeout', 'stream_timeout', 'timeout', 'total_timeout'}
+TIMEOUT = {'first_visible_timeout', 'first_token_timeout', 'stream_timeout', 'timeout', 'total_timeout'}
 GATEWAY = {'connection_failed', 'gateway_error', 'rate_limited', 'http_error', 'provider_error'}
 
 

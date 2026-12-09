@@ -173,6 +173,16 @@ class GroundingTests(TestCase):
         with patch('integrations.json_http',return_value=dict(id=TAKE,status='ready',title='演员')), patch('integrations.local_file'):
             self.assertEqual(self.resources.check_dance(TAKE)['jobs'][0]['status'],'ready')
 
+    def test_failed_choreography_shows_public_message_in_live_task_status(self):
+        self.resources.jobs[TRACK] = {'status':'submitted', 'job_id':TAKE}
+        row = dict(id=TAKE, status='failed', title='演员', error='APIPaths: first token timeout',
+                   failureCode='model_retries_exhausted', publicMessage='显卡负载过高，请重试')
+        with patch('integrations.json_http', return_value=row):
+            job = self.resources.check_dance(TAKE)['jobs'][0]
+            self.assertEqual((job['status'], job['message'], job['error']),
+                             ('failed', '显卡负载过高，请重试', row['error']))
+            self.assertEqual(self.resources.job_states()[0]['message'], job['message'])
+
     def test_search_task_title_track_and_real_failure_codes(self):
         def routes(url, **_):
             return [None, {}, dict(id=TAKE,status='unknown',title='演员')] if url.endswith('/history') else dict(id=TAKE,status='failed',title='演员')

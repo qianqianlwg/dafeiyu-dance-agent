@@ -2,7 +2,7 @@
 const LiveActivity = (() => {
   const panel = document.getElementById('activity');
   const statuses = {running:'处理中',done:'已完成',cancelled:'已取消',failed:'失败',interrupted:'已中断',queued:'排队中',extracting:'处理原曲',choreographing:'编舞请求中',calling:'正在调用 API',waiting:'等待 API 响应',receiving:'已收到 API 数据',validating:'正在校验回执',between:'正在处理本轮回执',receipt_unavailable:'请求阶段待确认',solving:'正在生成回放',ready:'已完成 · 可播放',unknown:'结果未知',paused:'已暂停',ok:'成功',not_found:'未找到',submitted:'已提交',in_flight:'处理中',pending:'待处理',existing:'已有成品',barrage_queued:'已提交发送队列'};
-  const outcomes = {accepted:'舞谱已通过',validation_failed:'校验失败',repair_requested:'请求同模型修正',structured_score_repair_requested:'请求结构化修正',text_score_repair_requested:'请求文本修正',tool_retry_requested:'重试工具提交',invalid_tool_output:'无有效工具结果',connection_failed:'连接失败',first_visible_timeout:'等待响应超时',unknown:'结果未知',configuration:'配置失败',failed:'失败'};
+  const outcomes = {accepted:'舞谱已通过',validation_failed:'校验失败',repair_requested:'请求同模型修正',structured_score_repair_requested:'请求结构化修正',text_score_repair_requested:'请求文本修正',tool_retry_requested:'重试工具提交',invalid_tool_output:'无有效工具结果',connection_failed:'连接失败',first_visible_timeout:'等待开流超时',first_token_timeout:'等待首个正文超时',unknown:'结果未知',configuration:'配置失败',failed:'失败'};
   const stageLabels = {attachmentsReady:'素材就绪',jsonReady:'请求 JSON 就绪',connectStart:'开始连接 API',connected:'已连接',bodySent:'请求体已发出',headers:'收到响应头',firstStreamLine:'收到首个流数据行',firstData:'收到首个有效数据',firstVisible:'收到首个可见输出',finishSeen:'上游报告结束',streamEnd:'流结束',parsed:'结果已解析',end:'请求处理结束',sdkStarting:'启动 SDK',sdkReady:'SDK 就绪',sdkTurnStarted:'交给 SDK 请求',firstSdkEvent:'收到首个 SDK 事件',structuredOutput:'收到结构化结果',firstVisibleTimeout:'首输出超时'};
   const terminal = new Set(['ready','failed','unknown','interrupted','paused']);
   const clock = new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false,timeZone:'Asia/Shanghai'});
@@ -253,6 +253,7 @@ const LiveActivity = (() => {
     const retry=r.strategy==='dance-one-call/1'?Math.max(0,counts-1):(requests.some(q=>q.stage==='全曲选段')?null:Math.max(0,counts-1));
     let fee='—';if(typeof ModelBilling!=='undefined'&&requests.length){const valid=requests.map(q=>ModelBilling.calculate(q)).filter(q=>q.base!=null);if(valid.length)fee=yuan(valid.reduce((n,q)=>n+q.base,0))+` · ${valid.length}/${counts} 轮可估`}
     const facts=kv([['任务耗时',sec(elapsed)],['请求轮次',counts],['重试 / 修正',retry??'旧版分阶段'],['基础参考小计',fee]]);facts.classList.add('flow-facts');body.append(facts);
+    if(r.publicMessage)body.append(node('p',r.publicMessage,'flow-error-text'));
     if(r.error)body.append(node('p',r.error,'flow-error-text'));
     const stages=node('div');stages.append(kv([['模型',r.requestedModel||r.model],['原曲时长',sec(r.sourceSeconds)],['舞段',Number.isFinite(r.duration)?sec(r.start)+'起 · '+sec(r.duration):'—']]));
     const timeline=node('ol',null,'flow-timeline');for(const e of r.events||[]){const li=node('li');li.append(node('time',stamp(e.at)),node('span',statuses[e.stage]||e.stage));timeline.append(li)}stages.append(timeline);

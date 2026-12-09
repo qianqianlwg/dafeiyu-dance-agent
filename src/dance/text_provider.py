@@ -34,10 +34,11 @@ class BBMusicText:
     selection_flag='timelineRead'
 
     def __init__(self, key, model='gpt-6.2-sol', effort=None, *, label='BB',
-                 base_url='https://www.bb-api.com/v1', first_timeout=20, total_timeout=180):
+                 base_url='https://www.bb-api.com/v1', first_timeout=15, first_token_timeout=30, total_timeout=180):
         self.label = label
         self.endpoint = base_url.rstrip('/') + '/responses'
         self.first_timeout = first_timeout
+        self.first_token_timeout = first_token_timeout
         self.total_timeout = total_timeout
         if effort not in (None, 'low', 'medium', 'high'):
             raise ValueError('BB 思考档位须为 low、medium 或 high')
@@ -116,6 +117,7 @@ class BBMusicText:
                             if value == '[DONE]':
                                 break
                             try:
+                                had_visible = 'firstVisible' in at
                                 event = json.loads(value)
                                 kind = event.get('type')
                                 response = event.get('response') or {}
@@ -167,12 +169,18 @@ class BBMusicText:
                                         reject(''.join(text))
                                     if output:
                                         text = output
+                                        if any(part.strip() for part in output) and 'firstVisible' not in at:
+                                            stamp('firstVisible')
                                     finish = 'stop'
                                 meaningful = (isinstance(part, str) and part.strip()) or finish or (
                                     kind in ('response.reasoning_text.delta', 'response.reasoning_summary_text.delta')
                                     and event.get('delta'))
                                 if 'streamOpened' not in at and meaningful:
                                     stamp('streamOpened')
+                                    limit = self.total_timeout if 'firstVisible' in at else min(self.first_token_timeout, self.total_timeout)
+                                    deadline.reschedule(start + limit)
+                                    publish()
+                                elif not had_visible and 'firstVisible' in at:
                                     deadline.reschedule(start + self.total_timeout)
                                     publish()
                                 if finish:
@@ -184,6 +192,8 @@ class BBMusicText:
                 reject(''.join(text))
             if 'streamOpened' not in at:
                 raise ChannelFailure(f'{self.label} {self.first_timeout:g} 秒内未开流', 'first_visible_timeout') from None
+            if 'firstVisible' not in at and self.first_token_timeout <= self.total_timeout:
+                raise ChannelFailure(f'{self.label} {self.first_token_timeout:g} 秒内未收到首个正文 token', 'first_token_timeout') from None
             raise ChannelFailure(f'{self.label} 流式生成超过 {self.total_timeout:g} 秒', 'stream_timeout') from None
         except httpx.RequestError as exc:
             if policy_refusal(''.join(text)):

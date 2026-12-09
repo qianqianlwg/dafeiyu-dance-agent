@@ -9,13 +9,13 @@ import httpx
 
 from src.dance.channel import DanceChannels
 from src.dance.provider import ScoreSubmission
-from src.dance.service import DanceService
+from src.dance.service import DanceService, RetryBudgetExhausted
 from src.dance.storage import dump, read
 from src.dance.text_provider import BBMusicText, ChannelFailure, ChannelRefusal
 
 
 class ChannelStreamTests(TestCase):
-    def run_stream(self, stream):
+    def run_stream(self, stream, token_limit=.2):
         def handler(request):
             data = json.loads(request.content)
             self.assertTrue(data['stream'])
@@ -25,7 +25,7 @@ class ChannelStreamTests(TestCase):
             self.assertEqual(data['model'], 'gpt-6.2-sol')
             return httpx.Response(200, headers={'content-type':'text/event-stream'}, stream=stream)
         client = httpx.AsyncClient
-        provider = BBMusicText('fake', first_timeout=.1, total_timeout=1)
+        provider = BBMusicText('fake', first_timeout=.1, first_token_timeout=token_limit, total_timeout=1)
         self.audit = {}
         with patch('src.dance.text_provider.httpx.AsyncClient',
                    side_effect=lambda **kw: client(transport=httpx.MockTransport(handler), **kw)):
@@ -43,6 +43,30 @@ class ChannelStreamTests(TestCase):
         self.assertEqual(e.exception.outcome, 'first_visible_timeout')
         self.assertIn('headers', self.audit['timing']['atMs'])
         self.assertNotIn('firstVisible', self.audit['timing']['atMs'])
+
+    def test_reasoning_opens_stream_but_does_not_satisfy_first_token_deadline(self):
+        class Thinking(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b'data: {"type":"response.reasoning_summary_text.delta","delta":"thinking"}\n\n'
+                await asyncio.sleep(.35)
+                yield b'data: {"type":"response.output_text.delta","delta":"late"}\n\n'
+        with self.assertRaises(ChannelFailure) as e:
+            self.run_stream(Thinking())
+        self.assertEqual(e.exception.outcome, 'first_token_timeout')
+        marks = self.audit['timing']['atMs']
+        self.assertIn('streamOpened', marks)
+        self.assertNotIn('firstVisible', marks)
+
+    def test_first_token_switches_from_token_deadline_to_total_deadline(self):
+        class ThinkingThenText(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b'data: {"type":"response.reasoning_summary_text.delta","delta":"thinking"}\n\n'
+                yield b'data: {"type":"response.output_text.delta","delta":"{}"}\n\n'
+                await asyncio.sleep(.3)
+                yield b'data: {"type":"response.completed","response":{"model":"gpt-6.2-sol","status":"completed"}}\n\n'
+        self.assertEqual(self.run_stream(ThinkingThenText()).args, {})
+        self.assertIn('firstVisible', self.audit['timing']['atMs'])
+        self.assertGreaterEqual(self.audit['timing']['atMs']['end'], 250)
 
     def test_stream_collects_body_usage_and_model(self):
         class Complete(httpx.AsyncByteStream):
@@ -75,9 +99,8 @@ class ChannelRoutingTests(TestCase):
         self.root = Path(tmp.name)
         self.calls = []
         self.primary = self.channel('BB')
-        self.fallback = self.channel('ORCA')
-        self.path = self.root/'channels.json'
-        self.channels = DanceChannels(self.primary, self.fallback, self.path)
+        self.fallback = self.channel('APIPaths')
+        self.channels = DanceChannels(self.primary, self.fallback)
         self.service = DanceService(self.primary, prompt={}, assets=self.root, channels=self.channels)
         self.addCleanup(self.service.executor.shutdown)
         self.n = 0
@@ -114,38 +137,45 @@ class ChannelRoutingTests(TestCase):
         self.primary.steps = [ChannelFailure('timeout', 'first_visible_timeout'), None, ChannelRefusal('policy')]
         path = self.run_job()
         self.assertEqual(self.calls, ['BB','BB'])
-        self.assertEqual(self.channels.failures, 0)
         self.assertEqual(read(path/'receipts/attempt-01.json')['outcome'], 'first_visible_timeout')
         with self.assertRaises(ChannelRefusal):
             self.run_job()
         self.assertEqual(self.calls, ['BB','BB','BB'])
-        self.assertEqual(self.channels.failures, 0)
 
-    def test_two_failures_use_fallback_and_fifth_promotes_across_restart(self):
-        self.primary.steps = [ChannelFailure('HTTP 502') for _ in range(5)]
-        self.fallback.steps = [None]*4
-        self.run_job()
-        self.run_job()
-        self.assertEqual(self.calls, ['BB','BB','ORCA']*2)
+    def test_two_failures_use_apipaths_once_and_next_song_starts_on_bb(self):
+        open_timeout = ChannelFailure('open timeout', 'first_visible_timeout')
+        token_timeout = ChannelFailure('token timeout', 'first_token_timeout')
+        self.primary.steps = [open_timeout, token_timeout, None]
+        self.fallback.steps = [None]
         folder = self.run_job()
-        self.assertTrue(read(folder/'receipts/attempt-01.json')['promotedFallback'])
-        self.assertEqual(self.calls[-2:], ['BB','ORCA'])
-        self.channels.observe(self.primary, failed=False)  # Previously dispatched call finished late.
-        self.service.channels = DanceChannels(self.primary, self.fallback, self.path)
+        self.assertEqual(self.calls, ['BB', 'BB', 'APIPaths'])
+        self.assertEqual(read(folder/'receipts/attempt-02.json')['outcome'], 'first_token_timeout')
+        self.assertEqual(read(folder/'receipts/attempt-03.json')['outcome'], 'accepted')
         self.run_job()
-        self.assertEqual(self.calls[-1], 'ORCA')
-        self.assertEqual(self.calls.count('BB'), 5)
+        self.assertEqual(self.calls[-1], 'BB')
 
-    def test_fallback_retries_open_timeout_once_even_after_promotion(self):
-        failure = lambda: ChannelFailure('timeout', 'first_visible_timeout')
-        self.primary.steps = [failure(), failure()]
-        self.fallback.steps = [failure(), None]
-        folder = self.run_job()
-        self.assertEqual(self.calls, ['BB', 'BB', 'ORCA', 'ORCA'])
-        self.assertEqual(read(folder/'receipts/attempt-04.json')['task'], 'ORCA 开流超时重试')
-        for _ in range(3):
-            self.channels.observe(self.primary, failed=True)
-        self.fallback.steps = [failure(), failure()]
-        with self.assertRaises(ChannelFailure):
+    def test_failed_final_attempt_has_no_fourth_call_and_keeps_technical_receipt(self):
+        self.primary.steps = [ChannelFailure('HTTP 502'), ChannelFailure('HTTP 502')]
+        self.fallback.steps = [ChannelFailure('APIPaths 30 秒内未收到首个正文 token', 'first_token_timeout')]
+        with self.assertRaises(RetryBudgetExhausted):
             self.run_job()
-        self.assertEqual(self.calls, ['BB', 'BB', 'ORCA', 'ORCA', 'ORCA', 'ORCA'])
+        self.assertEqual(self.calls, ['BB', 'BB', 'APIPaths'])
+        receipt = read(self.root/str(self.n)/'receipts/attempt-03.json')
+        self.assertEqual(receipt['outcome'], 'first_token_timeout')
+        self.assertEqual(receipt['provider'], 'APIPaths')
+
+    def test_run_marks_retry_failure_for_live_room(self):
+        folder = self.root/'test'
+        song = self.root/'song.wav'
+        song.write_bytes(b'fixture')
+        from src.dance.storage import sha
+        dump(folder/'record.json', {'events':[]})
+        dump(folder/'snapshot.json', {'sourceHash':sha(song)})
+        self.service.provider.timeline = lambda *a: 'music'
+        self.service.prompt = {'shared':'', 'selection':{}, 'output':{}, 'fields':{'move':{'sound':''}}}
+        with patch('src.dance.service.prompt_blocks', return_value=('prompt','task')), \
+             patch.object(self.service, '_compose_score', side_effect=RetryBudgetExhausted('APIPaths timeout')):
+            self.service._run(folder, song, [], 100, None, 'v1')
+        record = read(folder/'record.json')
+        self.assertEqual((record['status'], record['error'], record['publicMessage']),
+                         ('failed', 'APIPaths timeout', '显卡负载过高，请重试'))
