@@ -41,12 +41,19 @@ class ModelFixture:
         return response
 
 
+    def review(self, messages, system):
+        return 'ALLOW'  # This fixture never sends a request to a provider.
+
+
 class TestDirector(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.resources = unittest.mock.Mock()
         self.gateway = ModelFixture()
-        self.d = Director(Path(self.temp.name), gateway=self.gateway, resources=self.resources, speech=lambda *_: None)
+        self.song_review = unittest.mock.Mock()
+        self.song_review.approved.return_value = True
+        self.d = Director(Path(self.temp.name), gateway=self.gateway, resources=self.resources, speech=lambda *_: None,
+                          song_review=self.song_review)
         self.d.enqueue_speech = unittest.mock.Mock(return_value=True)
 
     def test_audience_projection_filters_queue_and_reply(self):
@@ -229,7 +236,7 @@ class TestDirector(unittest.TestCase):
         self.assertEqual(hold['status'],'done')
         d.edit_show('replay',intro['id'])
         d.stop()
-        saved = Director(d.data,gateway=self.gateway,resources=self.resources)
+        saved = Director(d.data,gateway=self.gateway,resources=self.resources,song_review=self.song_review)
         try:
             self.assertEqual([r['status'] for r in saved.program],['done','done','stopped','pending'])
             self.assertEqual([r['title'] for r in saved.queue],['开场'])

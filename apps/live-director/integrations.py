@@ -112,7 +112,14 @@ class Gateway:
     def summarize(self, messages, system):
         return self.reply(messages, system, max_tokens=4096, thinking={'type': 'disabled'})
 
-    def reply(self, messages, system, tools=None, *, max_tokens=1024, thinking=None):
+    def review(self, messages, system):
+        blocks = self.reply(messages, system, max_tokens=24, thinking={'type': 'disabled'}, timeout=8)
+        if (blocks.stop_reason == 'end_turn' and len(blocks) == 1 and blocks[0].get('type') == 'text'
+                and isinstance(blocks[0].get('text'), str)):
+            return blocks[0]['text'].strip()
+        return None
+
+    def reply(self, messages, system, tools=None, *, max_tokens=1024, thinking=None, timeout=45):
         if not self.configured:
             raise Failure('not_configured', '尚未配置 MULTI_BASE_URL / MULTI_API_KEY')
         payload = dict(model=MODEL, messages=messages, system=system, max_tokens=max_tokens)
@@ -123,7 +130,7 @@ class Gateway:
         capture_payload('input', payload)
         try:
             result = json_http(self.url, body=payload, headers={
-                'x-api-key': self.key, 'anthropic-version': '2023-06-01'}, local=False, timeout=45)
+                'x-api-key': self.key, 'anthropic-version': '2023-06-01'}, local=False, timeout=timeout)
         except Failure as err:
             if err.code in ('http_400', 'http_413'):
                 # Context size errors may come in 400 responses; view full details at the gateway.
@@ -438,7 +445,7 @@ class Resources:
         message = '音乐搜索超时，暂未找到可用结果' if status == 'timeout' else '音乐搜索服务异常，暂时无法确认结果'
         return dict(status=status, candidates=[], sources=states, message=message)
 
-    def fetch_music(self, candidate_id, permit):
+    def fetch_music(self, candidate_id, permit, *, review_song=None):
         with self.lock:
             row = self.candidates.get(candidate_id)
             if not row:
@@ -447,7 +454,7 @@ class Resources:
                 raise Failure('in_flight', '同一歌曲正在获取')
             self.fetching.add(candidate_id)
         try:
-            result = self._fetch(candidate_id, row, permit)
+            result = self._fetch(candidate_id, row, permit, review_song=review_song)
             return dict(result, recording=dict(title=row['name'], artist=row.get('artist'),
                                                version_flags=music_versions(row['name'], row.get('album'), row.get('artist')),
                                                original_verified=False))
@@ -455,7 +462,12 @@ class Resources:
             with self.lock:
                 self.fetching.discard(candidate_id)
 
-    def _fetch(self, key, row, permit):
+    def _fetch(self, key, row, permit, *, review_song=None):
+        def review(lyric):
+            if review_song is not None:
+                review_song(dict(title=row['name'], artist=row.get('artist'), album=row.get('album'),
+                                 source=row.get('source'), version=' / '.join(music_versions(row['name'], row.get('album'), row.get('artist')))),
+                            lyric, expected)
         try:
             expected = float(row.get('duration') or 0)
         except ValueError:
@@ -500,11 +512,13 @@ class Resources:
                 except FileNotFoundError:
                     current = UNKNOWN
             if current.status == 'available':
+                review(current)
                 return dict(status='existing', track_id=track, title=title, **current.public())
             lyric = self._lyrics(row)
             if lyric.status != 'available':
                 return dict(status='lyrics_required', title=title, **lyric.public(),
                             message=lyric.detail+'；原曲已在曲库，但尚未配齐歌词')
+            review(lyric)
             with permit():
                 with tempfile.TemporaryDirectory(dir=sidecar.parent) as folder:
                     staged_lrc = Path(folder) / 'verified.lrc'
@@ -515,6 +529,7 @@ class Resources:
         if lyric.status != 'available':
             return dict(status='lyrics_required', title=title, **lyric.public(),
                         message=lyric.detail+'；没有导入音频，请先确认如何处理')
+        review(lyric)
         with permit():
             pass
         common = {k: row[k] for k in ('id', 'source', 'extra') if row.get(k)}
@@ -578,7 +593,7 @@ class Resources:
             raise Failure('import_unverified', '音频已保存，但 18790 未确认曲目；未触发编舞')
         return dict(status='ok', track_id=track, title=title, duration=round(actual, 2), **lyric.public())
 
-    def generate(self, track_id, permit):
+    def generate(self, track_id, permit, *, review_track=None):
         if not TRACK.fullmatch(track_id):
             raise Failure('invalid_id', '曲目编号无效')
         with self.lock:
@@ -603,8 +618,11 @@ class Resources:
                 if r['status'] in ('unknown', 'paused'):
                     raise Failure('unconfirmed', '上次编舞需要人工核对，未重复提交')
             sess = self.session()
-            if not any(t['id'] == track_id for t in sess['tracks']):
+            track = next((t for t in sess['tracks'] if t['id'] == track_id), None)
+            if track is None:
                 raise Failure('unknown_track', '曲目不在 18790 曲库')
+            if review_track is not None:
+                review_track(track_id, track)
             from datetime import datetime, timezone
             now = datetime.now(timezone.utc).isoformat(timespec='milliseconds')
             origin = {'Origin': DANCE_URL, 'X-Studio-Key': sess['token']}

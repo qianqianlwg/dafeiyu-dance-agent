@@ -221,7 +221,8 @@ class GroundingTests(TestCase):
 
     def test_queue_facts_idle_existing_ahead_and_playing(self):
         r=Mock(); r.take.side_effect=[dict(title='第一首'),dict(title='第二首'),dict(title='第二首'),dict(title='第一首')]
-        d=Director(self.path,gateway=ModelFixture(),resources=r)
+        review=Mock(); review.approved.return_value=True
+        d=Director(self.path,gateway=ModelFixture(),resources=r,song_review=review)
         self.addCleanup(d.pool.shutdown)
         results=[d.call('queue_dance',{'take_id':jid},0) for jid in (TAKE,OTHER,OTHER)]
         self.assertEqual([(x['status'],x['pending_before']) for x in results], [('queued',0),('queued',1),('already_queued',1)])

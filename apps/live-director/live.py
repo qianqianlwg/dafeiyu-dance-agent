@@ -18,7 +18,6 @@ from dance_overview import OVERVIEW
 from director import Director, TOOL_INFO
 from feiyu_session import FeiyuSession
 from music_artwork import artwork
-from music_lyrics import lyrics
 from douyin import CHECK_FILE, SPIDER_LOG, read_check, read_room_status, tail, tail_start
 from local_paths import DATA
 from avatars import AVATARS, DECK_SCRIPTS, GAME_AVATARS, GAME_SUFFIXES, PACKED_AVATARS, REHEARSAL_TAKE, TRIAL_VRMS
@@ -324,7 +323,7 @@ class Handler(BaseHTTPRequestHandler):
             elif (match := re.fullmatch(r'/media/dance/([^/]+)/(replay\.js|audio\.m4a)', p)) and TAKE.fullmatch(match[1]):
                 self.file(local_file(DANCE/'assets/runs', f'{match[1]}/{match[2]}'), cached=True)
             elif (match := re.fullmatch(r'/media/dance/([^/]+)/lyrics', p)) and TAKE.fullmatch(match[1]):
-                self.js(lyrics(match[1]))
+                self.js(d.song_review.lyrics(match[1]))
             elif (match := re.fullmatch(r'/media/dance/([^/]+)/cover', p)) and TAKE.fullmatch(match[1]):
                 picture = artwork(match[1])
                 if not picture:
