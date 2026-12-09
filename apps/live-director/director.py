@@ -101,11 +101,12 @@ def grounded_music_reply(text):
 
 
 class Director:
-    def __init__(self, data: Path, *, gateway=None, resources=None, speech=None):
+    def __init__(self, data: Path, *, gateway=None, resources=None, speech=None, feiyu=None):
         self.data = data
         self.resources = resources or Resources(data)
         self.gateway = gateway or Gateway()
-        self.speech = speech or partial(synth, on_fallback=self.speech_fallback)
+        self.speech = speech or partial(synth, on_fallback=self.speech_fallback, feiyu=feiyu)
+        self.speech_accepts_deadline = speech is None
         self.lock = threading.RLock()
         self.wait = threading.Condition(self.lock)
         self.stop_event = threading.Event()
@@ -694,7 +695,7 @@ class Director:
         self.queue.append(dict(id=job_id or uuid4().hex, **job))
 
     def speech_fallback(self, reason):
-        self.log('warn', 'MiMo 口播回退', f'原因：{reason}；尝试使用本机 Piper')
+        self.log('warn', '肥鱼口播回退', f'原因：{reason}；尝试使用本机 Piper')
 
     def enqueue_speech(self, text, epoch, deadline=None):
         if not self.speech_slots.acquire(blocking=False):
@@ -711,7 +712,10 @@ class Director:
             with self.lock:
                 if epoch != self.epoch or (deadline and deadline <= time.time()):
                     return
-            self.speech(text, output)
+            if self.speech_accepts_deadline:
+                self.speech(text, output, deadline=deadline)
+            else:
+                self.speech(text, output)
             with self.lock:
                 if epoch != self.epoch or (deadline and deadline <= time.time()):
                     output.unlink(missing_ok=True)

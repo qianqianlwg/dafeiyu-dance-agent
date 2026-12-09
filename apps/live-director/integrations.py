@@ -1,7 +1,6 @@
 """Local integrations; no edits to upstream code or historical takes."""
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from html.parser import HTMLParser
-import base64
 import hashlib
 import io
 import json
@@ -647,8 +646,11 @@ class Resources:
                         local_file(DANCE / 'assets/runs', f'{job_id}/{name}')
                 except Failure:
                     item['status'] = 'not_playable'
-            if state == 'failed' and isinstance(row.get('error'), str):
-                item['error'] = row['error'][:240]
+            if state == 'failed':
+                if row.get('failureCode') == 'model_retries_exhausted' and isinstance(row.get('publicMessage'), str):
+                    item['message'] = row['publicMessage'][:120]
+                if isinstance(row.get('error'), str):
+                    item['error'] = row['error'][:240]
             return item
         except Failure as exc:
             return dict(job_id=job_id, status='unconfirmed', status_check=exc.code)
@@ -710,6 +712,8 @@ class Resources:
                     item.update(status='unconfirmed', status_check=updated['status_check'])
                 else:
                     item.update(status=updated['upstream_status'], title=updated['title'])
+                    if updated.get('message'):
+                        item['message'] = updated['message']
             out.append(item)
         return out
 
@@ -718,51 +722,63 @@ _voice = None
 _voice_lock = threading.Lock()
 
 
-MIMO_URL = 'https://api.xiaomimimo.com/v1/chat/completions'
-MIMO_MODEL = 'mimo-v2.5-tts'
-MIMO_VOICE = '冰糖'
-MIMO_STYLE = ('用自然的普通话和弹幕聊天。语气轻松、俏皮，像跟熟人打招呼。'
-              '语速中等，句子之间稍微停顿，不要播音腔，不要夸张卖萌。英文歌名自然读出。')
 TTS_CONFIG = PRIVATE / 'tts.env'
 
 
-def synth_mimo(text, path, key):
-    result = json_http(MIMO_URL, body={
-        'model': MIMO_MODEL,
-        'messages': [{'role': 'user', 'content': MIMO_STYLE},
-                     {'role': 'assistant', 'content': text}],
-        'audio': {'voice': MIMO_VOICE, 'format': 'wav'},
-        'stream': False,
-    }, headers={'api-key': key}, local=False, timeout=10, limit=6_000_000)
+def tts_provider():
+    override = os.getenv('LIVE_TTS_PROVIDER')
+    if override is None:
+        try:
+            override = load_env(TTS_CONFIG).get('LIVE_TTS_PROVIDER', 'feiyu')
+        except (OSError, UnicodeError):
+            return 'piper'
+    # Existing installations with 'mimo' migrate offline without using any key.
+    return 'piper' if override.strip().lower() == 'piper' else 'feiyu'
+
+
+def tts_time_left(deadline):
+    return float('inf') if deadline is None else deadline - time.time()
+
+
+def synth_feiyu(text, path, endpoint, deadline):
+    url, token = endpoint
+    # Leave a small margin for WAV validation and playback admission.
+    budget = min(6., tts_time_left(deadline) - .35)
+    if budget < .2:
+        raise Failure('speech_expired', '口播即将过期')
+    wav, kind = http(url, body={'text': text, 'budget_seconds': budget},
+                     headers={'Authorization': 'Bearer ' + token}, timeout=budget + .1,
+                     limit=6_000_000, local=True)
     try:
-        wav = base64.b64decode(result['choices'][0]['message']['audio']['data'], validate=True)
+        if kind != 'audio/wav':
+            raise ValueError('WAV required')
         with wave.open(io.BytesIO(wav), 'rb') as audio:
             frames = audio.getnframes()
-            if frames <= 0 or len(audio.readframes(frames)) != frames * audio.getsampwidth() * audio.getnchannels():
+            if (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) != (1, 2, 24000):
+                raise ValueError('unexpected WAV format')
+            if frames < 2400 or len(audio.readframes(frames)) != 2 * frames:
                 raise ValueError('empty or truncated WAV')
-    except (KeyError, IndexError, TypeError, ValueError, EOFError, wave.Error):
-        raise Failure('invalid_audio', 'MiMo 未返回有效 WAV') from None
+    except (ValueError, EOFError, wave.Error):
+        raise Failure('invalid_audio', '肥鱼未返回有效 WAV') from None
+    if tts_time_left(deadline) <= 0:
+        raise Failure('speech_expired', '口播已过期')
     path.write_bytes(wav)
 
 
-def synth(text, path, *, on_fallback=None):
-    try:
-        conf = load_env(TTS_CONFIG)
-    except (OSError, UnicodeError):
-        conf = {}
-        if on_fallback:
-            on_fallback('config_unreadable')
-    provider = os.getenv('LIVE_TTS_PROVIDER', conf.get('LIVE_TTS_PROVIDER', 'piper')).strip().lower()
-    if provider == 'mimo':
-        key = os.getenv('MIMO_API_KEY', conf.get('MIMO_API_KEY', '')).strip()
-        if key:
+def synth(text, path, *, on_fallback=None, feiyu=None, deadline=None):
+    if tts_time_left(deadline) <= 0:
+        raise Failure('speech_expired', '口播已过期')
+    if tts_provider() == 'feiyu':
+        endpoint = feiyu.endpoint() if feiyu else None
+        reason = 'feiyu_not_ready'
+        if endpoint:
             try:
-                synth_mimo(text, path, key)
-                return 'mimo'
+                synth_feiyu(text, path, endpoint, deadline)
+                return 'feiyu'
             except Failure as err:
                 reason = err.code
-        else:
-            reason = 'missing_key'
+        if tts_time_left(deadline) < .2:
+            raise Failure('speech_expired', '口播已过期')
         if on_fallback:
             on_fallback(reason)
     synth_piper(text, path)

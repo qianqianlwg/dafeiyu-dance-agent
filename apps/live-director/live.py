@@ -16,12 +16,13 @@ from uuid import uuid4
 from dance_flow import list_runs, run_detail
 from dance_overview import OVERVIEW
 from director import Director, TOOL_INFO
+from feiyu_session import FeiyuSession
 from music_artwork import artwork
 from music_lyrics import lyrics
 from douyin import CHECK_FILE, SPIDER_LOG, read_check, read_room_status, tail, tail_start
 from local_paths import DATA
 from avatars import AVATARS, DECK_SCRIPTS, GAME_AVATARS, GAME_SUFFIXES, PACKED_AVATARS, REHEARSAL_TAKE, TRIAL_VRMS
-from integrations import DANCE, FISH_VRM, ROOT, TAKE, Failure, atomic_json, local_file
+from integrations import DANCE, FISH_VRM, ROOT, TAKE, Failure, atomic_json, local_file, tts_provider
 
 UI = {'/': 'index.html', '/output': 'audience.html', '/ui.css': 'ui.css', '/console.js': 'console.js',
       '/llm-chat.js': 'llm-chat.js', '/llm-chat.css': 'llm-chat.css',
@@ -448,12 +449,15 @@ def main():
     if args.spider_log and not (args.room and re.fullmatch(r'[0-9]{1,30}', args.room)):
         p.error('配置 Spider 日志时须指定 --room 的结构化 room_id')
     os.environ.setdefault('HF_HUB_OFFLINE', '1')
-    d = Director(DATA)
+    feiyu = FeiyuSession(DATA)
+    d = Director(DATA, feiyu=feiyu)
     handoff = apply_handoff(d)
     with Server(('127.0.0.1', args.port), d) as server:
         if handoff:
             handoff.replace(handoff.with_name('startup-handoff.applied.json'))
         d.start()
+        if tts_provider() == 'feiyu':
+            feiyu.start()
         if args.spider_log:
             connect_source(d,args.spider_log,args.room,persist=False)
         elif (d.data/'source.json').is_file():
@@ -473,6 +477,7 @@ def main():
                 d.source_stop.set()
             with d.wait:
                 d.wait.notify_all()
+            feiyu.close()
             d.pool.shutdown(wait=False, cancel_futures=True)
 
 
