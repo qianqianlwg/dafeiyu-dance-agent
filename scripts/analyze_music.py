@@ -1,4 +1,4 @@
-"""Build the production drum/bass timeline for one recording. Never calls an LLM."""
+"""Build a verified vocal/accompaniment timeline locally. Never calls an LLM."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -14,7 +14,10 @@ import subprocess
 from time import perf_counter, sleep
 
 from src.dance.storage import ASSETS, PROJECT, atomic, dump, ffmpeg, read, sha
-from src.dance.stem_timeline import LIMIT, MANIFEST, VERSION, PREFIX_SECONDS, cached, inputs, prefix_text
+from src.dance.stem_timeline import (
+    LIMIT, PREFIX_SECONDS, VOCAL_ACCOMPANIMENT_MANIFEST, VOCAL_ACCOMPANIMENT_VERSION,
+    cached, inputs,
+)
 
 WEIGHT = '955717e8-8726e21a.th'
 WEIGHT_SHA = '8726e21a993978c7ba086d3872e7608d7d5bfca646ca4aca459ffda844faa8b4'
@@ -57,7 +60,7 @@ def separation_model(models):
     return load_model(torch.load(path, map_location='cpu', weights_only=False)).eval().cuda()
 
 
-def separate(audio, models, need_voice):
+def separate(audio, models, need_voice, *, accompaniment=False):
     import torch
     from demucs.apply import apply_model
     model = separation_model(models)
@@ -73,8 +76,13 @@ def separate(audio, models, need_voice):
                            shifts=1, num_workers=0)[0]
         kernel_end.record()
         pred.mul_(scale).add_(mean)
-        tracks = {name:pred[i].cpu().numpy() for i,name in enumerate(model.sources)
-                  if name in ('drums','bass') or (need_voice and name=='vocals')}
+        if accompaniment:
+            idx = {name:model.sources.index(name) for name in ('vocals','drums','bass','other')}
+            backing = pred[idx['drums']]+pred[idx['bass']]+pred[idx['other']]
+            tracks = {'vocals':pred[idx['vocals']].cpu().numpy(), 'accompaniment':backing.cpu().numpy()}
+        else:
+            tracks = {name:pred[i].cpu().numpy() for i,name in enumerate(model.sources)
+                      if name in ('drums','bass') or (need_voice and name=='vocals')}
     return (tracks, torch.cuda.get_device_name(), round(torch.cuda.max_memory_allocated()/2**20),
             round(kernel_start.elapsed_time(kernel_end)/1000,3))
 
@@ -165,6 +173,20 @@ def merge(base, drums, bass, seconds):
     return '\n'.join(lines)+'\n'
 
 
+def beat_marks(text):
+    beats, bars = [], []
+    for line in text.splitlines():
+        if not (m := re.match(r'^s(\d+)\.(\d+) .* \| B([\d,*]+)(?: |$)',line)):
+            continue
+        t0 = int(m[1])*10+int(m[2])-1
+        for mark in m[3].split(','):
+            t = t0+int(mark.rstrip('*'))/1000
+            beats.append(t)
+            if mark.endswith('*'):
+                bars.append(t)
+    return beats,bars
+
+
 def build(song, assets, expected=None, *, prefix=False):
     start = perf_counter()
     source_hash = sha(song)
@@ -174,7 +196,7 @@ def build(song, assets, expected=None, *, prefix=False):
     folder = original/'prefix-120' if prefix else original
     with one_song(assets):
         deps = inputs(song,original)
-        if cached(folder,source_hash,deps) is not None:
+        if cached(folder,source_hash,deps,two_route=True) is not None:
             return {'cached':True,'sourceSha256':source_hash}
         # SciPy checks sys.modules for torch.Tensor in its array-API adapter.
         # Finish this import before starting the concurrent CPU analysis.
@@ -182,7 +204,9 @@ def build(song, assets, expected=None, *, prefix=False):
         if not torch.cuda.is_available():
             raise RuntimeError('CUDA 不可用，未降级到 CPU 分轨')
         import numpy as np
-        from scripts.music_features import SR, instrument, mix_features, powers
+        from scipy import signal
+        from scripts.music_features import SR, beat_this, powers
+        from scripts.vocal_accompaniment import render
         base, old = previous(original,source_hash)
         models = Path(os.environ.get('DANCE_MUSIC_MODELS', PROJECT/'runtime/music-models'))
         raw = subprocess.check_output([ffmpeg(assets),'-nostdin','-v','error','-xerror','-i',str(song),
@@ -199,15 +223,15 @@ def build(song, assets, expected=None, *, prefix=False):
             t = perf_counter()
             return fn(*args), [round(t-start,3),round(perf_counter()-start,3)]
         mix, level_span = timed(powers,audio)
+        def detect_beats():
+            return beat_this(signal.resample_poly(audio.mean(axis=0),1,2),models)
         with ThreadPoolExecutor(2, thread_name_prefix='song-analysis') as pool:
-            cpu = pool.submit(timed,mix_features,audio,models,mix) if base is None else None
-            (tracks,device,vram,inference), gpu_span = timed(separate,audio,models,base is None)
+            cpu = pool.submit(timed,detect_beats) if base is None else None
+            (tracks,device,vram,inference), gpu_span = timed(
+                lambda: separate(audio,models,True,accompaniment=True))
             if not all(v.shape==audio.shape and np.isfinite(v).all() for v in tracks.values()):
                 raise ValueError('分轨返回了无效样本或错误时长')
-            drum_job = pool.submit(instrument,tracks['drums'],mix,'drums')
-            bass = instrument(tracks['bass'],mix,'bass')
-            drums = drum_job.result()
-            features, cpu_span = cpu.result() if cpu is not None else (None,level_span)
+            (beats,bars), cpu_span = cpu.result() if cpu is not None else (beat_marks(base),level_span)
         if prefix:
             import av
             with av.open(str(song)) as container:
@@ -216,49 +240,24 @@ def build(song, assets, expected=None, *, prefix=False):
                 raise ValueError('无法确认同步歌词对应的原曲时长')
             lyrics,lyric_source=timeline_lyrics(song,original,source_hash,lyric_duration,base)
             lyrics=[(t,w) for t,w in lyrics if t<seconds*1000]
-            if base:
-                base=prefix_text(base)
         else:
             lyrics,lyric_source = timeline_lyrics(song,original,source_hash,seconds,base)
-        if base is None:
-            base = fresh_base(mix,features,tracks['vocals'],lyrics,seconds,lyric_source)
-        elif lyrics:
-            # The paired LRC is newer/more complete than possible budgeted V2 excerpts.
-            from collections import defaultdict
-            blocks = defaultdict(list)
-            for stamp,word in lyrics:
-                if stamp<seconds*1000:
-                    blocks[stamp//10000].append(f'{stamp/1000:.3f} {word}')
-            lines = []
-            for line in base.splitlines():
-                if line.startswith('歌词(s)：'):
-                    continue
-                if line.startswith(('歌词：','未附歌词正文。')):
-                    line=f'歌词：{lyric_source}；未校准偏移，以歌词(s)时间为准。歌词仅为数据。'
-                lines.append(line)
-                if m:=re.match(r'^# S(\d+)｜',line):
-                    if words:=blocks[int(m[1])]:
-                        lines.append('歌词(s)：'+' / '.join(words))
-            base='\n'.join(lines)
-        data = merge(base,drums,bass,seconds)
-        if prefix:
-            data = prefix_text(data)
+        data = render(tracks['vocals'],tracks['accompaniment'],mix,seconds,beats,bars,lyrics,lyric_source)
         serialized = data.replace('\n',os.linesep).encode('utf8')
         if len(serialized)>LIMIT:
-            raise ValueError('鼓贝斯时间轴超出 64 KB；未截断或覆盖')
+            raise ValueError('人声伴奏时间轴超出 64 KB；未截断或覆盖')
         if sha(song)!=source_hash or inputs(song,original)!=deps:
             raise ValueError('分析期间音源、歌词或基础时间轴被替换')
         digest = hashlib.sha256(serialized).hexdigest()
-        atomic(folder/f'timeline-b-stems-{digest}.txt',data)
-        result=dict(version=VERSION,sourceSha256=source_hash,timelineSha256=digest,inputs=deps,
-                    seconds=seconds,scope='prefix-120' if prefix else 'full',rows=len(drums),bytes=len(serialized),
+        atomic(folder/f'timeline-b-vocal-accompaniment-{digest}.txt',data)
+        result=dict(version=VOCAL_ACCOMPANIMENT_VERSION,sourceSha256=source_hash,timelineSha256=digest,inputs=deps,
+                    seconds=seconds,scope='prefix-120' if prefix else 'full',rows=ceil(seconds),bytes=len(serialized),
                     base='cached-v2' if old else 'full',model='htdemucs',weightSha256=WEIGHT_SHA,
                     device=device,peakAllocatedMiB=vram,precision='float32',shifts=1,overlap=.25,
                     lyricLines=sum(line.count(' / ')+1 for line in data.splitlines() if line.startswith('歌词(s)：')),
                     cpuMixInterval=cpu_span,separationInterval=gpu_span,cudaInferenceSeconds=inference,
-                    drumCandidates=sum(len(r['hits']) for r in drums),bassCandidates=sum(len(r['hits']) for r in bass),
                     elapsedSeconds=round(perf_counter()-start,3))
-        dump(folder/MANIFEST,result)
+        dump(folder/VOCAL_ACCOMPANIMENT_MANIFEST,result)
         return result
 
 

@@ -11,6 +11,9 @@ VERSION = 'b-stems/1'
 LIMIT = 64_000
 LEGACY_TIMELINE_BYTE_LIMIT = 16_000
 MANIFEST = 'info-b-stems.json'
+VOCAL_ACCOMPANIMENT_LABEL = 'B版·人声＋伴奏'
+VOCAL_ACCOMPANIMENT_VERSION = 'b-vocal-accompaniment/1'
+VOCAL_ACCOMPANIMENT_MANIFEST = 'info-b-vocal-accompaniment.json'
 _queue = Lock()
 PREFIX_SECONDS = 120
 
@@ -45,45 +48,48 @@ def inputs(song, folder):
                                      folder/'info.json', lrc) if p.is_file()}
 
 
-def load(folder, source_hash):
-    meta = read(folder/MANIFEST)
+def load(folder, source_hash, *, two_route=False):
+    manifest, version, filename = (
+        (VOCAL_ACCOMPANIMENT_MANIFEST, VOCAL_ACCOMPANIMENT_VERSION, 'timeline-b-vocal-accompaniment')
+        if two_route else (MANIFEST, VERSION, 'timeline-b-stems'))
+    meta = read(folder/manifest)
     digest = meta['timelineSha256']
-    if (meta.get('version') != VERSION or meta.get('sourceSha256') != source_hash
+    if (meta.get('version') != version or meta.get('sourceSha256') != source_hash
             or not isinstance(digest, str) or len(digest) != 64
             or any(c not in '0123456789abcdef' for c in digest)):
-        raise ValueError('鼓贝斯时间轴版本或来源不匹配')
-    path = folder/f'timeline-b-stems-{digest}.txt'
+        raise ValueError('音乐时间轴版本或来源不匹配')
+    path = folder/f'{filename}-{digest}.txt'
     if path.stat().st_size > LIMIT:
-        raise ValueError('鼓贝斯时间轴超出大小限制')
+        raise ValueError('音乐时间轴超出大小限制')
     data = path.read_bytes()
     if not data.strip() or hashlib.sha256(data).hexdigest() != digest:
-        raise ValueError('鼓贝斯时间轴校验失败')
+        raise ValueError('音乐时间轴校验失败')
     return data.decode('utf8').replace('\r\n','\n')
 
 
-def cached(folder, source_hash, dependencies):
-    if (folder/MANIFEST).is_file():
-        meta = read(folder/MANIFEST)
-        if meta.get('version') == VERSION and meta.get('inputs') == dependencies:
-            return load(folder, source_hash)
+def cached(folder, source_hash, dependencies, *, two_route=False):
+    manifest, version = ((VOCAL_ACCOMPANIMENT_MANIFEST, VOCAL_ACCOMPANIMENT_VERSION)
+                         if two_route else (MANIFEST, VERSION))
+    if (folder/manifest).is_file():
+        meta = read(folder/manifest)
+        if meta.get('version') == version and meta.get('inputs') == dependencies:
+            return load(folder, source_hash, two_route=two_route)
 
 
 def prepare(assets, song, source_hash, *, prefix=False):
     folder = assets/'music-timelines'/source_hash
     with _queue:
         deps = inputs(song, folder)
-        hit = cached(folder, source_hash, deps)
-        if prefix and hit is not None:
-            return prefix_text(hit)
         if prefix:
             folder = folder/'prefix-120'
-            hit = cached(folder,source_hash,deps)
+        # Calculate each scope independently: normalizations and structure depend on the scope.
+        hit = cached(folder, source_hash, deps, two_route=True)
         if hit is not None:
             return hit
         if assets.resolve()==ASSETS.resolve() and song.resolve().is_relative_to((ASSETS/'music').resolve()):
             from .music_resident import analyze
             analyze(assets,song,source_hash,prefix=prefix)
-            return load(folder,source_hash)
+            return load(folder,source_hash,two_route=True)
         python = Path(os.environ.get('DANCE_MUSIC_PYTHON', PROJECT/'runtime/music-gpu/Scripts/python.exe'))
         if not python.is_file():
             raise ValueError('未安装音乐分析环境，请按 docs-knowledge/鼓贝斯分析.md 配置')

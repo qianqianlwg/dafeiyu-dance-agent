@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt
 
 from .storage import ASSETS, PROJECT, child, read
+from .stem_timeline import VOCAL_ACCOMPANIMENT_LABEL
 
 HOST = re.compile(r'(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?',re.I)
 TOKEN = secrets.token_urlsafe(32)
@@ -123,7 +124,7 @@ def session():
     return JSONResponse(dict(token=TOKEN,tracks=s.tracks(),model=provider.model,thinking=provider.thinking,
                              channel=getattr(provider,'label','ORCA'),
                              timelineRequired=hasattr(provider,'timeline'),
-                               musicAnalysisVersion='B版·鼓贝斯V3' if hasattr(provider,'prepare_timeline') else None,
+                               musicAnalysisVersion=VOCAL_ACCOMPANIMENT_LABEL if hasattr(provider,'prepare_timeline') else None,
                              streamOpenTimeoutSeconds=getattr(provider,'first_timeout',None),
                              configured=bool(provider.key),approvedCount=count),headers={'Cache-Control':'no-store'})
 
